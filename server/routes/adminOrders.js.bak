@@ -1,0 +1,50 @@
+// server/routes/adminOrders.js
+const express = require("express");
+const router = express.Router();
+const adminOnly = require("../middleware/adminOnly");
+const Order = require("../models/Order");
+
+// GET /admin/orders/:id
+router.get("/orders/:id", adminOnly, async (req, res) => {
+  try {
+    const id = req.params.id;
+    if (!id) return res.status(400).json({ error: "Order id required" });
+
+    const order = await Order.findById(id).populate("user items.product");
+    if (!order) return res.status(404).json({ error: "Order not found" });
+
+    res.json({ order });
+  } catch (err) {
+    console.error("admin get order err", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// POST /admin/orders/:id/verify-payment
+router.post("/orders/:id/verify-payment", adminOnly, async (req, res) => {
+  try {
+    const id = req.params.id;
+    const order = await Order.findById(id);
+    if (!order) return res.status(404).json({ error: "Order not found" });
+
+    order.paymentVerified = true;
+    order.status = "paid";
+    await order.save();
+
+    const io = req.app.get("io");
+    if (io) {
+      io.to(`user_${order.user.toString()}`).emit("order.updated", {
+        orderId: order._id.toString(),
+        status: order.status,
+        paymentVerified: order.paymentVerified,
+      });
+    }
+
+    res.json({ ok: true, order });
+  } catch (err) {
+    console.error("verify-payment err", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+module.exports = router;

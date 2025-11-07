@@ -1,0 +1,29 @@
+// client/src/socket.js
+import { io } from "socket.io-client";
+
+const URL = import.meta.env.VITE_API_URL || "http://localhost:3001";
+
+let socket = io(URL, { autoConnect: false, withCredentials: true });
+
+function connectWithToken(token) {
+  if (socket && socket.connected) socket.disconnect();
+
+  socket = io(URL, {
+    autoConnect: false,
+    withCredentials: true,
+    auth: { token },
+  });
+  socket.connect();
+  return socket;
+}
+
+function joinAdmin(token) {
+  if (!socket || !socket.connected) {
+    connectWithToken(token);
+  }
+  socket.emit("joinAdmin", { token });
+  return socket;
+}
+
+export default socket;
+export { connectWithToken, joinAdmin };

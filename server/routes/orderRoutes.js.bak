@@ -1,0 +1,58 @@
+// server/routes/orderRoutes.js
+const express = require("express");
+const router = express.Router();
+const upload = require("../middleware/uploadImage");
+const Order = require("../models/Order"); // ensure this path exists
+const { Types } = require("mongoose");
+
+// POST /api/orders/:id/upload-upi
+router.post(
+  "/:id/upload-upi",
+  upload.single("screenshot"),
+  async (req, res) => {
+    try {
+      const id = req.params.id;
+      if (!Types.ObjectId.isValid(id))
+        return res.status(400).json({ error: "Invalid order id" });
+      if (!req.file)
+        return res.status(400).json({ error: "Screenshot required" });
+
+      const order = await Order.findById(id);
+      if (!order) return res.status(404).json({ error: "Order not found" });
+
+      order.paymentScreenshot = `/uploads/payment_screenshots/${req.file.filename}`;
+      order.paymentMethod = "upi";
+      order.status = "payment_pending";
+      await order.save();
+
+      // Optionally notify admin or emit event
+      const io = req.app.get("io");
+      if (io) {
+        io.emit("orders.changed", { orderId: order._id.toString() });
+      }
+
+      res.json({ ok: true, order });
+    } catch (err) {
+      console.error("upload-upi error", err);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  }
+);
+
+// Example: GET /api/orders/my (requires auth middleware in your code)
+router.get("/my", async (req, res) => {
+  try {
+    // If you use auth middleware, replace this with req.user.id
+    const userId = req.query.userId;
+    if (!userId || !Types.ObjectId.isValid(userId))
+      return res.status(400).json({ error: "userId query required" });
+
+    const orders = await Order.find({ user: userId }).sort({ createdAt: -1 });
+    res.json(orders);
+  } catch (err) {
+    console.error("GET /api/orders/my", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+module.exports = router;

@@ -1,0 +1,26 @@
+// ServiceRequestDetailPage.jsx
+import { Link, useParams } from "react-router-dom";
+
+export default function ServiceRequestDetailPage() {
+  const { id } = useParams();
+
+  return (
+    <div className="container py-5">
+      <h3 className="fw-bold">Service Request Details</h3>
+      <p className="text-muted">Request ID: {id}</p>
+
+      {/* Replace this placeholder with API call / real data */}
+      <div className="card shadow-sm p-4 mt-3">
+        <h5>Customer: Demo User</h5>
+        <p>Product: Example Product</p>
+        <p>Status: Open</p>
+        <p>Priority: High</p>
+        <p>Notes: Replace this with actual request details.</p>
+      </div>
+
+      <Link to="/service-requests" className="btn btn-outline-primary mt-3">
+        ← Back to List
+      </Link>
+    </div>
+  );
+}

@@ -1,0 +1,199 @@
+/* client/src/index.css
+   Tailwind-enabled admin theme (keeps your existing class names).
+   Requires Tailwind to be installed & configured.
+*/
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* CSS variables for quick theme tweaks (you can also configure these via tailwind.config) */
+:root {
+  --accent: #267bff;
+  --muted: #6b7280;
+  --card-bg: #ffffff;
+  --surface: #f8fafc;
+  --shadow-color: 20 30 60; /* used with rgb() + alpha via rgb(var(--shadow-color)) */
+  --radius: 12px;
+  --sidebar-width: 260px;
+  --text: #0f172a;
+}
+
+/* --- Base resets that play nicely with Tailwind --- */
+html,
+body,
+#root {
+  height: 100%;
+}
+
+/* Layout root */
+.admin-root {
+  @apply flex min-h-screen bg-[var(--surface)] text-[var(--text)];
+  font-family: Inter, "Segoe UI", Roboto, "Helvetica Neue", Arial, system-ui,
+    -apple-system;
+}
+
+/* Sidebar */
+.admin-sidebar {
+  width: var(--sidebar-width);
+  @apply bg-white border-r border-slate-100 p-6 flex flex-col gap-4 shadow-sm;
+  box-shadow: 0 2px 8px rgba(18, 22, 30, 0.03);
+}
+
+/* Brand */
+.admin-brand {
+  @apply flex gap-3 items-center mb-1;
+}
+.brand-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  @apply text-white flex items-center justify-center font-bold;
+  background: linear-gradient(135deg, #4f46e5, #06b6d4);
+  box-shadow: 0 6px 16px rgba(79, 70, 229, 0.12);
+}
+.brand-title {
+  @apply font-bold;
+}
+.brand-sub {
+  @apply text-[13px] text-[var(--muted)];
+}
+
+/* nav */
+.admin-nav {
+  @apply flex flex-col gap-1.5 mt-1;
+}
+.nav-item {
+  @apply block text-slate-900 px-3 py-2 rounded-lg font-medium no-underline transition-transform duration-150;
+}
+.nav-item:hover {
+  @apply bg-slate-50 -translate-y-0.5;
+}
+.nav-item.active {
+  @apply text-[var(--accent)];
+  background: linear-gradient(
+    90deg,
+    rgba(38, 123, 255, 0.08),
+    rgba(38, 123, 255, 0.02)
+  );
+  box-shadow: inset 0 0 0 1px rgba(38, 123, 255, 0.06);
+}
+
+/* footer */
+.admin-footer {
+  @apply mt-auto pt-1;
+}
+
+/* main content */
+.admin-main {
+  @apply flex-1 p-5 flex flex-col gap-4;
+  background: transparent;
+}
+
+/* topbar */
+.admin-topbar {
+  @apply flex justify-between items-center gap-5 p-4 bg-white rounded-xl;
+  box-shadow: 0 6px 18px rgba(var(--shadow-color), 0.06);
+  border: 1px solid #eef2f6;
+}
+
+/* breadcrumbs / titles */
+.top-left .breadcrumbs {
+  @apply text-[13px] text-[var(--muted)] mb-1;
+}
+.page-title {
+  @apply m-0 text-[20px] font-extrabold text-slate-900;
+}
+.page-sub {
+  @apply text-[13px] text-[var(--muted)] mt-1;
+}
+
+/* top actions and search */
+.top-actions {
+  @apply flex items-center gap-3;
+}
+.search-box {
+  @apply flex items-center gap-2 rounded-full px-3 py-2 bg-slate-50 min-w-[360px];
+}
+.search-box input {
+  @apply bg-transparent border-0 outline-none w-full text-sm text-[var(--text)];
+}
+.btn {
+  @apply px-3 py-2 rounded-lg bg-white border border-slate-100 cursor-pointer;
+}
+.btn-outline {
+  @apply bg-transparent border border-slate-100;
+}
+.btn-primary {
+  background: var(--accent);
+  @apply text-white border-0 shadow-md;
+  box-shadow: 0 6px 18px rgba(38, 123, 255, 0.12);
+}
+.btn-sm {
+  @apply px-2 py-1 text-sm rounded;
+}
+
+/* avatar */
+.admin-avatar {
+  @apply bg-indigo-50 text-indigo-900 px-3 py-2 rounded-full font-semibold text-sm;
+}
+
+/* content card */
+.admin-content {
+  @apply mt-2 bg-white rounded-lg p-5 shadow-sm border;
+  border-color: #eef2f6;
+  box-shadow: 0 6px 18px rgba(var(--shadow-color), 0.06);
+}
+
+/* card helpers */
+.card {
+  @apply bg-[var(--card-bg)] rounded-lg p-3 border shadow-sm;
+  border-color: #eef2f6;
+  box-shadow: 0 4px 18px rgba(var(--shadow-color), 0.03);
+}
+
+/* small utilities */
+.small {
+  @apply text-sm;
+}
+.text-muted {
+  color: var(--muted);
+}
+.link-muted {
+  @apply text-slate-600 no-underline;
+}
+.me-2 {
+  margin-right: 8px;
+}
+.mb-0 {
+  margin-bottom: 0;
+}
+.gap-2 {
+  gap: 8px;
+}
+
+/* responsive tweaks */
+@media (max-width: 900px) {
+  .admin-sidebar {
+    display: none;
+  }
+  .search-box {
+    min-width: 200px;
+  }
+  .admin-main {
+    padding: 12px;
+  }
+}
+
+/* helper utility for subtle rounded look elsewhere */
+.rounded-2xl {
+  border-radius: 1rem;
+}
+
+/* small accessibility: focus style */
+.nav-item:focus,
+.btn:focus,
+.search-box input:focus {
+  outline: 3px solid rgba(38, 123, 255, 0.12);
+  outline-offset: 2px;
+}
