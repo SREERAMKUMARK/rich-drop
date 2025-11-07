@@ -42,6 +42,7 @@ const MONGO_URL =
 const JWT_SECRET = process.env.JWT_SECRET || "fallback_dev_secret";
 const COOKIE_NAME = process.env.COOKIE_NAME || "token";
 
+// warn if JWT secret looks placeholder-ish
 if (
   !process.env.JWT_SECRET ||
   process.env.JWT_SECRET === "your_strong_secret_here"
@@ -51,10 +52,30 @@ if (
   );
 }
 
-// Connect to MongoDB and preload common models
-mongoose
-  .connect(MONGO_URL, { useNewUrlParser: true, useUnifiedTopology: true })
-  .then(() => {
+// ----------------------
+// Robust MongoDB connect
+// ----------------------
+async function connectDB({ exitOnFail = true } = {}) {
+  if (!MONGO_URL) {
+    console.error(
+      "MONGO_URL is not set. Please set MONGO_URL in server/.env (see .env.example)."
+    );
+    if (exitOnFail) process.exit(1);
+    return;
+  }
+
+  // Helpful hint: ensure password is URL encoded if it contains @, :, /, #
+  if (MONGO_URL.includes("<") || MONGO_URL.includes(">")) {
+    console.warn(
+      "MONGO_URL contains angle-brackets. Replace placeholders and URL-encode special characters in the password."
+    );
+  }
+
+  try {
+    await mongoose.connect(MONGO_URL, {
+      useNewUrlParser: true,
+      useUnifiedTopology: true,
+    });
     console.log("Connected to MongoDB");
 
     // --- Register core models early so populate() won't fail later ---
@@ -83,8 +104,30 @@ mongoose
     } catch (e) {
       console.warn("Model preload warning:", e && e.message);
     }
-  })
-  .catch((err) => console.error("MongoDB connection error:", err));
+  } catch (err) {
+    console.error(
+      "MongoDB connection error:",
+      err && err.message ? err.message : err
+    );
+    // Helpful tips:
+    if (
+      err &&
+      err.message &&
+      err.message.toLowerCase().includes("authentication failed")
+    ) {
+      console.error(
+        "Auth failed. Check DB user credentials, ensure password is URL-encoded, and that the user exists in MongoDB Atlas."
+      );
+    }
+    if (exitOnFail) process.exit(1);
+  }
+}
+
+// call connectDB before mounting routes which may require models
+connectDB().catch((e) => {
+  console.error("connectDB failed:", e && e.message ? e.message : e);
+  process.exit(1);
+});
 
 // CORS - allow only configured client origin and credentials
 app.use(
@@ -211,7 +254,7 @@ app.get("/me", async (req, res) => {
 
     let payload;
     try {
-      payload = jwt.verify(token, JWT_SECRET);
+      payload = jwt.verify(token, process.env.JWT_SECRET || JWT_SECRET);
     } catch (err) {
       return res.status(401).json({ error: "Invalid or expired token" });
     }
