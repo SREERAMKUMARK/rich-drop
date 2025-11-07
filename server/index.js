@@ -704,3 +704,5 @@ server.listen(PORT, () => {
     `Server running on port ${PORT} (CLIENT_ORIGIN=${CLIENT_ORIGIN})`
   );
 });
+// Export the express app for serverless usage (Vercel) and for a separate local server file.
+module.exports = app;
