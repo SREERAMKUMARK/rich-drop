@@ -17,6 +17,9 @@ require("dotenv").config();
 
 const app = express();
 
+// Trust proxy headers (required when running behind Render / other proxies)
+app.set("trust proxy", true);
+
 // --- Helmet setup ---
 app.use(
   helmet({
