@@ -38,14 +38,14 @@ const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || "http://localhost:5173";
 const MONGO_URL =
   process.env.MONGO_URL ||
   process.env.MONGO_URI ||
-  "mongodb://localhost:27017/customer";
+  "mongodb+srv://sreeramkumark:sreeram005@richdrop.j1wphym.mongodb.net/?appName=richdrop";
 const JWT_SECRET = process.env.JWT_SECRET || "fallback_dev_secret";
 const COOKIE_NAME = process.env.COOKIE_NAME || "token";
 
 // warn if JWT secret looks placeholder-ish
 if (
   !process.env.JWT_SECRET ||
-  process.env.JWT_SECRET === "your_strong_secret_here"
+  process.env.JWT_SECRET === "6303696c4fe644a388efb1cb5be78547"
 ) {
   console.warn(
     "Warning: JWT_SECRET may be a placeholder. Set a secure secret in server/.env for production."
