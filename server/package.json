@@ -4,8 +4,8 @@
   "description": "MERN backend (stable express 4.x)",
   "main": "index.js",
   "scripts": {
-    "start": "nodemon index.js",
-    "start:node": "node index.js"
+    "start": "node index.js",
+    "dev": "nodemon index.js"
   },
   "keywords": [],
   "author": "",
@@ -35,5 +35,8 @@
   "devDependencies": {
     "glob": "^11.0.3",
     "nodemon": "^3.1.10"
+  },
+  "engines": {
+    "node": "18.x"
   }
 }
