@@ -3,7 +3,7 @@
 
 import { io } from "socket.io-client";
 
-const URL = import.meta.env.VITE_SOCKET_URL || "http://localhost:3001";
+const URL = import.meta.env.VITE_SOCKET_URL || "https://richdrop.online";
 const DEBUG = !!(import.meta.env.VITE_SOCKET_DEBUG || false);
 
 const log = (...args) => DEBUG && console.log("[socket]", ...args);
