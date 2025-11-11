@@ -101,10 +101,12 @@ router.post("/login", loginLimiter, async (req, res) => {
     const token = signToken(payload);
 
     // Set httpOnly cookie
+    // IMPORTANT: For cross-site cookie usage (frontend on Vercel, backend on Render),
+    // SameSite must be "none" and Secure must be true in production.
     res.cookie(COOKIE_NAME, token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
+      sameSite: "none",
       maxAge: (() => {
         try {
           if (typeof JWT_EXPIRES === "string") {
@@ -215,10 +217,11 @@ router.post("/register", async (req, res) => {
     };
     const token = signToken(payload);
 
+    // Cookie for new registered user
     res.cookie(COOKIE_NAME, token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
+      sameSite: "none",
       maxAge: 3 * 60 * 60 * 1000,
     });
 
@@ -305,9 +308,10 @@ router.post("/promote", async (req, res) => {
 // --------------------
 router.post("/logout", (req, res) => {
   try {
+    // Clear cookie for cross-site contexts as well
     res.clearCookie(COOKIE_NAME, {
       httpOnly: true,
-      sameSite: "lax",
+      sameSite: "none",
       secure: process.env.NODE_ENV === "production",
     });
   } catch (err) {
