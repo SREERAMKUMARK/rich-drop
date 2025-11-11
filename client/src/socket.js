@@ -3,7 +3,18 @@
 
 import { io } from "socket.io-client";
 
-const URL = import.meta.env.VITE_SOCKET_URL || "https://richdrop.online";
+/**
+ * Socket URL resolution:
+ * - Prefer explicit VITE_SOCKET_URL (set in Vercel)
+ * - Fallback to VITE_API_URL (if socket runs on same host as API)
+ * - Last fallback to current origin (useful for local dev or same-origin hosting)
+ */
+const SOCKET_URL =
+  import.meta.env.VITE_SOCKET_URL ||
+  import.meta.env.VITE_API_URL ||
+  (typeof window !== "undefined" ? window.location.origin : "");
+
+// Enable debug logging if env var set
 const DEBUG = !!(import.meta.env.VITE_SOCKET_DEBUG || false);
 
 const log = (...args) => DEBUG && console.log("[socket]", ...args);
@@ -119,15 +130,16 @@ function createSocketWithOptions(opts = {}) {
 
   const baseOptions = {
     autoConnect: true,
-    withCredentials: true,
+    withCredentials: true, // required for cookie-based handshake auth
     auth: token ? { token } : {},
     reconnection: true,
     reconnectionAttempts: Infinity,
     reconnectionDelay: 1000,
+    // prefer websocket but allow polling fallback
     transports: ["websocket", "polling"],
   };
   const finalOpts = Object.assign({}, baseOptions, opts.socketOptions || {});
-  return io(URL, finalOpts);
+  return io(SOCKET_URL, finalOpts);
 }
 
 function exposeSocketToWindow(sck) {
