@@ -16,7 +16,7 @@ import AdminLayout from "./AdminLayout";
 const API_BASE =
   import.meta.env.VITE_API_URL ||
   import.meta.env.VITE_API_BASE ||
-  (typeof window !== "undefined" ? window.location.origin : "https://richdrop.online");
+  (typeof window !== "undefined" ? window.location.origin : "https://rich-drop-server.onrender.com");
 
 // Optional uploads base (explicit preferred)
 const UPLOADS_BASE =
