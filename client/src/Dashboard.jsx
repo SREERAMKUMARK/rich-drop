@@ -22,35 +22,21 @@ import socket, { ensureConnected } from "./socket";
 
 /**
  * DashboardPage (improved design)
- * - unchanged features; only fixes image URL resolution for deployed backend
+ * - wider, responsive sidebar/drawer (320px desktop, 85% mobile)
+ * - larger hero and clearer typography
+ * - larger product cards (image 220-260px), better spacing & shadows
+ * - keeps existing features (filters, socket realtime, addToCart)
  */
 
-// Prefer VITE_API_URL (set in Vercel) then legacy VITE_API_BASE, then window origin
-const API_BASE =
-  import.meta.env.VITE_API_URL ||
-  import.meta.env.VITE_API_BASE ||
-  (typeof window !== "undefined" ? window.location.origin : "http://localhost:3001");
+// API base used to normalize image paths (server may return '/uploads/...' etc)
+const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3001";
 
-// Optional explicit uploads base (recommended)
-const UPLOADS_BASE =
-  import.meta.env.VITE_UPLOADS_BASE ||
-  (API_BASE ? `${API_BASE.replace(/\/$/, "")}/uploads` : "/uploads");
-
-// Utility: normalize image URLs coming from server (handles absolute URLs and server-relative paths)
 function getImageUrl(u) {
   if (!u) return "/placeholder.png";
   if (/^https?:\/\//i.test(u)) return u;
-
-  // strip leading slashes
-  const cleaned = String(u).replace(/^\/+/, "");
-
-  // if it's an uploads path, use UPLOADS_BASE
-  if (cleaned.startsWith("uploads/")) {
-    return `${UPLOADS_BASE.replace(/\/$/, "")}/${cleaned.replace(/^uploads\//, "")}`;
-  }
-
-  // otherwise, prefix with API_BASE
-  return `${API_BASE.replace(/\/$/, "")}/${cleaned}`;
+  // remove duplicated slashes and combine
+  if (u.startsWith("/")) return `${API_BASE.replace(/\/$/, "")}${u}`;
+  return `${API_BASE.replace(/\/$/, "")}/${u.replace(/^\/+/, "")}`;
 }
 
 // small debounce util
@@ -209,8 +195,12 @@ export default function DashboardPage() {
               String(p._id || p.id) === String(pid)
                 ? {
                     ...product,
-                    image: product.image ? getImageUrl(product.image) : product.image,
-                    images: Array.isArray(product.images) ? product.images.map(getImageUrl) : product.images,
+                    image: product.image
+                      ? getImageUrl(product.image)
+                      : product.image,
+                    images: Array.isArray(product.images)
+                      ? product.images.map(getImageUrl)
+                      : product.images,
                   }
                 : p
             );
@@ -231,8 +221,10 @@ export default function DashboardPage() {
           const stockOk = !appliedInStockOnly || Number(product.stock || 0) > 0;
           if (passesCategory && passesBrand && priceOk && ratingOk && stockOk) {
             const normalized = { ...product };
-            if (normalized.image) normalized.image = getImageUrl(normalized.image);
-            if (Array.isArray(normalized.images)) normalized.images = normalized.images.map(getImageUrl);
+            if (normalized.image)
+              normalized.image = getImageUrl(normalized.image);
+            if (Array.isArray(normalized.images))
+              normalized.images = normalized.images.map(getImageUrl);
             return [normalized, ...prev];
           }
           return prev;
@@ -248,36 +240,21 @@ export default function DashboardPage() {
         const pid = product._id || product.id;
         setProducts((prev) =>
           prev.map((p) =>
-            String(p._1 || p.id) === String(pid)
+            String(p._id || p.id) === String(pid)
               ? {
                   ...product,
-                  image: product.image ? getImageUrl(product.image) : product.image,
-                  images: Array.isArray(product.images) ? product.images.map(getImageUrl) : product.images,
+                  image: product.image
+                    ? getImageUrl(product.image)
+                    : product.image,
+                  images: Array.isArray(product.images)
+                    ? product.images.map(getImageUrl)
+                    : product.images,
                 }
               : p
           )
         );
       } catch (e) {
-        // fallback safer map if above has mismatch
-        try {
-          setProducts((prev) =>
-            prev.map((p) => {
-              const idA = String(p._id || p.id);
-              const idB = String(product._id || product.id);
-              if (idA === idB) {
-                const normalized = {
-                  ...product,
-                  image: product.image ? getImageUrl(product.image) : product.image,
-                  images: Array.isArray(product.images) ? product.images.map(getImageUrl) : product.images,
-                };
-                return normalized;
-              }
-              return p;
-            })
-          );
-        } catch (err) {
-          console.warn("product:updated fallback error", err);
-        }
+        console.warn("product:updated handler error", e);
       }
     };
 
@@ -1035,11 +1012,12 @@ export default function DashboardPage() {
 // ProductCard component with larger image and tasteful shadow
 function ProductCard({ product, onAddToCart, imageHeight = 220 }) {
   const [loaded, setLoaded] = useState(false);
-  // product.image and product.images are normalized by fetchProducts/getImageUrl
   const src =
     product.image ||
     (product.images && product.images[0]) ||
-    `/placeholder.png`;
+    `https://source.unsplash.com/600x600/?water,bottle&sig=${
+      product._id || product.id
+    }`;
 
   return (
     <motion.div
