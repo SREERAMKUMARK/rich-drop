@@ -15,9 +15,7 @@
       "dest": "https://rich-drop-server.onrender.com/api/$1"
     },
 
-    {
-      "src": "/(.*)",
-      "dest": "/dist/index.html"
-    }
+    // serve SPA shell for all other client-side routes
+    { "src": "/(.*)", "dest": "/index.html" }
   ]
 }
