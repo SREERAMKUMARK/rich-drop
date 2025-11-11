@@ -307,9 +307,10 @@ app.get("/me", async (req, res) => {
 
 app.post("/logout", (req, res) => {
   try {
+    // Clear cookie for cross-site contexts as well
     res.clearCookie(COOKIE_NAME, {
       httpOnly: true,
-      sameSite: "lax",
+      sameSite: "none", // <- updated to support cross-site cookie clearing
       secure: process.env.NODE_ENV === "production",
     });
   } catch (err) {}
