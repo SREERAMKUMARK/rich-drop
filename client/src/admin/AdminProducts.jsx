@@ -38,17 +38,16 @@ const CATEGORY_OPTIONS = [
 
 // helper: turn stored image string into usable browser URL
 function makeUrl(u) {
-  // missing -> placeholder (you can change path)
+  // missing -> placeholder (served from frontend public folder)
   if (!u) return "/placeholder.png";
 
   // absolute URL -> return as-is
   if (/^https?:\/\//i.test(u)) return u;
 
-  // if the string already looks like /uploads/..., prefer UPLOADS_BASE
   // strip leading slashes to avoid double-slash mistakes
   const cleaned = u.replace(/^\/+/, "");
 
-  // If u already contains 'uploads/' prefix, map to UPLOADS_BASE
+  // If value already includes uploads/ prefix, map to UPLOADS_BASE
   if (cleaned.startsWith("uploads/")) {
     return `${UPLOADS_BASE.replace(/\/$/, "")}/${cleaned.replace(/^uploads\//, "")}`;
   }
@@ -57,7 +56,7 @@ function makeUrl(u) {
   return `${API_BASE.replace(/\/$/, "")}/${cleaned}`;
 }
 
-/* ---------- ProductFormModal (unchanged except makeUrl usage) ---------- */
+/* ---------- ProductFormModal (full form) ---------- */
 function ProductFormModal({ show, onClose, product, onSaved }) {
   const initial = {
     name: "",
@@ -175,7 +174,78 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
 
           <form onSubmit={submit}>
             <div className="modal-body">
-              {/* fields omitted for brevity (same as before) */}
+              {/* Name */}
+              <div className="mb-3">
+                <label className="form-label small">Name</label>
+                <input
+                  className="form-control"
+                  required
+                  value={form.name}
+                  onChange={(e) =>
+                    setForm((s) => ({ ...s, name: e.target.value }))
+                  }
+                />
+              </div>
+
+              {/* Description */}
+              <div className="mb-3">
+                <label className="form-label small">Description</label>
+                <textarea
+                  className="form-control"
+                  rows={3}
+                  value={form.description}
+                  onChange={(e) =>
+                    setForm((s) => ({ ...s, description: e.target.value }))
+                  }
+                />
+              </div>
+
+              {/* Price / Stock / Category */}
+              <div className="row g-3 mb-3">
+                <div className="col-md-3">
+                  <label className="form-label small">Price</label>
+                  <input
+                    className="form-control"
+                    type="number"
+                    min="0"
+                    required
+                    value={form.price}
+                    onChange={(e) =>
+                      setForm((s) => ({ ...s, price: e.target.value }))
+                    }
+                  />
+                </div>
+                <div className="col-md-3">
+                  <label className="form-label small">Stock</label>
+                  <input
+                    className="form-control"
+                    type="number"
+                    min="0"
+                    value={form.stock}
+                    onChange={(e) =>
+                      setForm((s) => ({ ...s, stock: e.target.value }))
+                    }
+                  />
+                </div>
+                <div className="col-md-6">
+                  <label className="form-label small">Category</label>
+                  <select
+                    className="form-select"
+                    value={form.category}
+                    onChange={(e) =>
+                      setForm((s) => ({ ...s, category: e.target.value }))
+                    }
+                  >
+                    {CATEGORY_OPTIONS.map((c) => (
+                      <option key={c.slug} value={c.label}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Existing images (preview & remove) */}
               <div className="mb-3">
                 <label className="form-label small">Existing images</label>
                 <div className="d-flex flex-wrap gap-2">
@@ -208,6 +278,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                 </div>
               </div>
 
+              {/* Upload new images */}
               <div className="mb-1">
                 <label className="form-label small">Upload images (new)</label>
                 <input
@@ -245,7 +316,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
   );
 }
 
-/* ---------- main AdminProducts component (mostly same) ---------- */
+/* ---------- main AdminProducts component (unchanged) ---------- */
 export default function AdminProducts() {
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
