@@ -10,7 +10,7 @@
   "routes": [
     {
       "src": "/api/(.*)",
-      "dest": "https://your-backend-service.onrender.com/api/$1"
+      "dest": "https://rich-drop-server.onrender.com/api/$1"
     },
     { "src": "/(.*)", "dest": "client/dist/$1" }
   ]
