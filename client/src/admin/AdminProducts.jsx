@@ -7,22 +7,20 @@ import AdminLayout from "./AdminLayout";
 /**
  * AdminProducts (Bootstrap-styled, realtime)
  *
- * NOTE:
- * - Prefer setting VITE_API_URL in Vercel to your backend (https://your-backend.onrender.com)
- * - Optionally set VITE_UPLOADS_BASE to e.g. https://your-backend.onrender.com/uploads
+ * Notes:
+ * - Store category as slug (e.g. 'domestic-ro') so frontend routing/filters work.
+ * - Use VITE_API_BASE and VITE_UPLOADS_BASE (set these in Vercel) so image URLs are built
+ *   against the backend origin rather than the frontend origin.
  */
 
-// Resolve API base (support both names for safety)
+// Prefer VITE_API_BASE / VITE_API_URL; fallback to your backend origin if not provided.
 const API_BASE =
-  import.meta.env.VITE_API_URL ||
   import.meta.env.VITE_API_BASE ||
-  (typeof window !== "undefined" ? window.location.origin : "https://rich-drop-server.onrender.com");
+  import.meta.env.VITE_API_URL ||
+  "https://rich-drop-server.onrender.com";
 
-// Optional uploads base (explicit preferred)
 const UPLOADS_BASE =
-  import.meta.env.VITE_UPLOADS_BASE ||
-  // fallback to API_BASE + /uploads if not provided
-  (API_BASE ? `${API_BASE.replace(/\/$/, "")}/uploads` : "/uploads");
+  import.meta.env.VITE_UPLOADS_BASE || `${API_BASE.replace(/\/$/, "")}/uploads`;
 
 const CATEGORY_OPTIONS = [
   { slug: "domestic-ro", label: "Domestic RO System" },
@@ -36,34 +34,33 @@ const CATEGORY_OPTIONS = [
   { slug: "builder-step-3", label: "RO Builder — Step 3" },
 ];
 
-// helper: turn stored image string into usable browser URL
+// helper: build usable browser URL from server-stored image string
 function makeUrl(u) {
-  // missing -> placeholder (served from frontend public folder)
-  if (!u) return "/placeholder.png";
+  if (!u) return "/placeholder.png"; // serve placeholder from frontend public/
+  if (/^data:/i.test(u)) return u; // inline base64 data URI
+  if (/^https?:\/\//i.test(u)) return u; // already absolute
 
-  // absolute URL -> return as-is
-  if (/^https?:\/\//i.test(u)) return u;
-
-  // strip leading slashes to avoid double-slash mistakes
+  // remove leading slashes
   const cleaned = u.replace(/^\/+/, "");
 
-  // If value already includes uploads/ prefix, map to UPLOADS_BASE
+  // if value starts with uploads/ then map to UPLOADS_BASE
   if (cleaned.startsWith("uploads/")) {
     return `${UPLOADS_BASE.replace(/\/$/, "")}/${cleaned.replace(/^uploads\//, "")}`;
   }
 
-  // For generic relative paths, prefix with API_BASE
+  // otherwise prefix with API_BASE
   return `${API_BASE.replace(/\/$/, "")}/${cleaned}`;
 }
 
 /* ---------- ProductFormModal (full form) ---------- */
 function ProductFormModal({ show, onClose, product, onSaved }) {
+  // IMPORTANT: default category uses slug (not label)
   const initial = {
     name: "",
     description: "",
     price: "",
     stock: "",
-    category: CATEGORY_OPTIONS[0].label,
+    category: CATEGORY_OPTIONS[0].slug,
   };
   const [form, setForm] = useState(initial);
   const [existingImages, setExistingImages] = useState([]);
@@ -80,7 +77,8 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
         description: product.description || "",
         price: product.price ?? "",
         stock: product.stock ?? 0,
-        category: product.category || CATEGORY_OPTIONS[0].label,
+        // Expect server to save category as slug; fallback to first slug if missing
+        category: product.category || CATEGORY_OPTIONS[0].slug,
       });
 
       const imgs = Array.isArray(product.images) ? product.images : [];
@@ -109,7 +107,8 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
       fd.append("description", form.description);
       fd.append("price", form.price);
       fd.append("stock", form.stock);
-      fd.append("category", form.category || CATEGORY_OPTIONS[0].label);
+      // send category slug to server
+      fd.append("category", form.category || CATEGORY_OPTIONS[0].slug);
 
       newFiles.forEach((f) => fd.append("images", f));
 
@@ -237,7 +236,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                     }
                   >
                     {CATEGORY_OPTIONS.map((c) => (
-                      <option key={c.slug} value={c.label}>
+                      <option key={c.slug} value={c.slug}>
                         {c.label}
                       </option>
                     ))}
@@ -316,7 +315,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
   );
 }
 
-/* ---------- main AdminProducts component (unchanged) ---------- */
+/* ---------- main AdminProducts component ---------- */
 export default function AdminProducts() {
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -409,6 +408,17 @@ export default function AdminProducts() {
     }
   };
 
+  // helper to show label from slug
+  const labelFor = (slugOrLabel) => {
+    if (!slugOrLabel) return "—";
+    const found = CATEGORY_OPTIONS.find((c) => c.slug === slugOrLabel);
+    if (found) return found.label;
+    // If server still stores label strings, try to display them directly
+    const byLabel = CATEGORY_OPTIONS.find((c) => c.label === slugOrLabel);
+    if (byLabel) return byLabel.label;
+    return slugOrLabel;
+  };
+
   return (
     <AdminLayout>
       <div className="card p-3">
@@ -452,7 +462,7 @@ export default function AdminProducts() {
                   <tr key={p._id}>
                     <td>
                       <div className="fw-semibold">{p.name}</div>
-                      <div className="text-muted small">{p.category || "—"}</div>
+                      <div className="text-muted small">{labelFor(p.category)}</div>
                     </td>
                     <td>₹ {p.price}</td>
                     <td>{p.stock}</td>
