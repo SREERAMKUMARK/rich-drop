@@ -9,13 +9,13 @@
   ],
   "routes": [
     { "handle": "filesystem" },
-
     {
       "src": "/api/(.*)",
       "dest": "https://rich-drop-server.onrender.com/api/$1"
     },
-
-    // serve SPA shell for all other client-side routes
-    { "src": "/(.*)", "dest": "/index.html" }
+    {
+      "src": "/(.*)",
+      "dest": "/index.html"
+    }
   ]
 }
