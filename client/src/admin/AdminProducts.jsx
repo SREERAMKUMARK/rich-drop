@@ -7,20 +7,18 @@ import AdminLayout from "./AdminLayout";
 /**
  * AdminProducts (Bootstrap-styled, realtime)
  *
- * Notes:
- * - Store category as slug (e.g. 'domestic-ro') so frontend routing/filters work.
- * - Use VITE_API_BASE and VITE_UPLOADS_BASE (set these in Vercel) so image URLs are built
- *   against the backend origin rather than the frontend origin.
+ * Updated:
+ * - Robust API_BASE detection (VITE env or fallback to same-origin)
+ * - makeUrl handles:
+ *   - absolute URLs (returned unchanged)
+ *   - server-relative paths like "/uploads/...."
+ *   - bare filenames like "abc.jpg" -> assumes /uploads/abc.jpg
+ *   - encodes filenames/paths safely
  */
 
-// Prefer VITE_API_BASE / VITE_API_URL; fallback to your backend origin if not provided.
-const API_BASE =
-  import.meta.env.VITE_API_BASE ||
-  import.meta.env.VITE_API_URL ||
-  "https://rich-drop-server.onrender.com";
-
-const UPLOADS_BASE =
-  import.meta.env.VITE_UPLOADS_BASE || `${API_BASE.replace(/\/$/, "")}/uploads`;
+const VITE_API_BASE = (import.meta && import.meta.env && import.meta.env.VITE_API_BASE) || "";
+// Trim trailing slash for easier concatenation
+const API_BASE = VITE_API_BASE ? VITE_API_BASE.replace(/\/+$/, "") : "";
 
 const CATEGORY_OPTIONS = [
   { slug: "domestic-ro", label: "Domestic RO System" },
@@ -30,37 +28,49 @@ const CATEGORY_OPTIONS = [
   { slug: "water-dispenser", label: "Water Dispenser" },
   { slug: "other-products", label: "Other Products" },
   { slug: "offer-products", label: "Offer Products" },
+  // New: RO Builder step 2 category so admin can tag products for Step 2
   { slug: "builder-step-2", label: "RO Builder — Step 2" },
   { slug: "builder-step-3", label: "RO Builder — Step 3" },
 ];
 
-// helper: build usable browser URL from server-stored image string
+// helper: turn stored image string into usable browser URL
 function makeUrl(u) {
-  if (!u) return "/placeholder.png"; // serve placeholder from frontend public/
-  if (/^data:/i.test(u)) return u; // inline base64 data URI
-  if (/^https?:\/\//i.test(u)) return u; // already absolute
+  if (!u) return "/placeholder.png";
 
-  // remove leading slashes
-  const cleaned = u.replace(/^\/+/, "");
+  // if already an absolute URL, return as-is
+  if (/^https?:\/\//i.test(u)) return u;
 
-  // if value starts with uploads/ then map to UPLOADS_BASE
-  if (cleaned.startsWith("uploads/")) {
-    return `${UPLOADS_BASE.replace(/\/$/, "")}/${cleaned.replace(/^uploads\//, "")}`;
+  // Normalize input: remove surrounding whitespace
+  let raw = String(u).trim();
+
+  // If the server returns a full path that already starts with /, use it.
+  // If it's a bare filename (no leading slash), assume it's stored under /uploads/<filename>
+  if (!raw.startsWith("/")) {
+    raw = `/uploads/${raw}`;
   }
 
-  // otherwise prefix with API_BASE
-  return `${API_BASE.replace(/\/$/, "")}/${cleaned}`;
+  // Ensure the path is URI-encoded but keep slashes
+  // e.g. /uploads/WhatsApp Image 2025.jpg -> /uploads/WhatsApp%20Image%202025.jpg
+  const segments = raw.split("/").map((s) => encodeURIComponent(s));
+  // encodeURIComponent encodes empty strings too; we want leading slash preserved
+  const encodedPath = segments.join("/").replace(/%2F/g, "/");
+
+  // If API_BASE provided (Vercel env), use it as host for server assets.
+  if (API_BASE) {
+    return `${API_BASE}${encodedPath}`;
+  }
+
+  // Fallback: same origin as the page (useful for proxies or when frontend and backend share host)
+  return `${window.location.origin}${encodedPath}`;
 }
 
-/* ---------- ProductFormModal (full form) ---------- */
 function ProductFormModal({ show, onClose, product, onSaved }) {
-  // IMPORTANT: default category uses slug (not label)
   const initial = {
     name: "",
     description: "",
     price: "",
     stock: "",
-    category: CATEGORY_OPTIONS[0].slug,
+    category: CATEGORY_OPTIONS[0].label,
   };
   const [form, setForm] = useState(initial);
   const [existingImages, setExistingImages] = useState([]);
@@ -77,10 +87,11 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
         description: product.description || "",
         price: product.price ?? "",
         stock: product.stock ?? 0,
-        // Expect server to save category as slug; fallback to first slug if missing
-        category: product.category || CATEGORY_OPTIONS[0].slug,
+        category: product.category || CATEGORY_OPTIONS[0].label,
       });
 
+      // normalize existing image URLs - keep server-stored original strings
+      // but present absolute URLs for preview
       const imgs = Array.isArray(product.images) ? product.images : [];
       setExistingImages(imgs);
     }
@@ -107,8 +118,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
       fd.append("description", form.description);
       fd.append("price", form.price);
       fd.append("stock", form.stock);
-      // send category slug to server
-      fd.append("category", form.category || CATEGORY_OPTIONS[0].slug);
+      fd.append("category", form.category || CATEGORY_OPTIONS[0].label);
 
       newFiles.forEach((f) => fd.append("images", f));
 
@@ -173,7 +183,6 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
 
           <form onSubmit={submit}>
             <div className="modal-body">
-              {/* Name */}
               <div className="mb-3">
                 <label className="form-label small">Name</label>
                 <input
@@ -186,7 +195,6 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                 />
               </div>
 
-              {/* Description */}
               <div className="mb-3">
                 <label className="form-label small">Description</label>
                 <textarea
@@ -199,7 +207,6 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                 />
               </div>
 
-              {/* Price / Stock / Category */}
               <div className="row g-3 mb-3">
                 <div className="col-md-3">
                   <label className="form-label small">Price</label>
@@ -236,7 +243,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                     }
                   >
                     {CATEGORY_OPTIONS.map((c) => (
-                      <option key={c.slug} value={c.slug}>
+                      <option key={c.slug} value={c.label}>
                         {c.label}
                       </option>
                     ))}
@@ -244,7 +251,6 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                 </div>
               </div>
 
-              {/* Existing images (preview & remove) */}
               <div className="mb-3">
                 <label className="form-label small">Existing images</label>
                 <div className="d-flex flex-wrap gap-2">
@@ -277,7 +283,6 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                 </div>
               </div>
 
-              {/* Upload new images */}
               <div className="mb-1">
                 <label className="form-label small">Upload images (new)</label>
                 <input
@@ -315,7 +320,6 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
   );
 }
 
-/* ---------- main AdminProducts component ---------- */
 export default function AdminProducts() {
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -408,17 +412,6 @@ export default function AdminProducts() {
     }
   };
 
-  // helper to show label from slug
-  const labelFor = (slugOrLabel) => {
-    if (!slugOrLabel) return "—";
-    const found = CATEGORY_OPTIONS.find((c) => c.slug === slugOrLabel);
-    if (found) return found.label;
-    // If server still stores label strings, try to display them directly
-    const byLabel = CATEGORY_OPTIONS.find((c) => c.label === slugOrLabel);
-    if (byLabel) return byLabel.label;
-    return slugOrLabel;
-  };
-
   return (
     <AdminLayout>
       <div className="card p-3">
@@ -433,7 +426,7 @@ export default function AdminProducts() {
             <button className="btn btn-sm btn-primary me-2" onClick={openAdd}>
               Add product
             </button>
-            <button className="btn btn-sm btn-outline-secondary" onClick={load}>
+            <button className="btn className="btn btn-sm btn-outline-secondary" onClick={load}>
               Refresh
             </button>
           </div>
@@ -462,7 +455,9 @@ export default function AdminProducts() {
                   <tr key={p._id}>
                     <td>
                       <div className="fw-semibold">{p.name}</div>
-                      <div className="text-muted small">{labelFor(p.category)}</div>
+                      <div className="text-muted small">
+                        {p.category || "—"}
+                      </div>
                     </td>
                     <td>₹ {p.price}</td>
                     <td>{p.stock}</td>
