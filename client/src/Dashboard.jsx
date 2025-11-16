@@ -14,6 +14,7 @@ import {
   FaUserCircle,
   FaUserFriends,
   FaWhatsapp,
+  FaSearch,
 } from "react-icons/fa";
 import { Link, useNavigate } from "react-router-dom";
 import api from "./api";
@@ -21,11 +22,10 @@ import { useCart } from "./CartContext";
 import socket, { ensureConnected } from "./socket";
 
 /**
- * DashboardPage (improved design)
- * - wider, responsive sidebar/drawer (320px desktop, 85% mobile)
- * - larger hero and clearer typography
- * - larger product cards (image 220-260px), better spacing & shadows
- * - keeps existing features (filters, socket realtime, addToCart)
+ * Responsive DashboardPage
+ * - mobile-first adjustments: smaller hero, compact search, 85% drawer width
+ * - desktop: wider drawer (320px), larger hero, card images taller
+ * - keeps existing data & socket logic unchanged
  */
 
 // API base used to normalize image paths (server may return '/uploads/...' etc)
@@ -48,9 +48,34 @@ function debounce(fn, wait = 300) {
   };
 }
 
+// small hook to track window size (used for responsive adjustments)
+function useWindowSize() {
+  const [size, setSize] = useState({
+    width: typeof window !== "undefined" ? window.innerWidth : 1200,
+    height: typeof window !== "undefined" ? window.innerHeight : 800,
+  });
+  useEffect(() => {
+    const onResize = () =>
+      setSize({ width: window.innerWidth, height: window.innerHeight });
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return size;
+}
+
 export default function DashboardPage() {
+  const windowSize = useWindowSize();
+  const isMobile = windowSize.width < 768; // bootstrap md breakpoint
+  const isTablet = windowSize.width >= 768 && windowSize.width < 992;
+
+  // responsive layout values
+  const sidebarWidth = isMobile ? Math.min(windowSize.width * 0.85, 480) : 320;
+  const heroHeight = isMobile ? "30vh" : isTablet ? "40vh" : "46vh";
+  const cardImageHeight = isMobile ? 180 : isTablet ? 220 : 260;
+
   const [menuOpen, setMenuOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const navigate = useNavigate();
   const { addToCart } = useCart();
 
@@ -403,17 +428,20 @@ export default function DashboardPage() {
   };
 
   // small responsive styles (kept inline for single-file)
-  const sidebarWidth = 320;
-  const heroHeight = "46vh";
-  const cardImageHeight = 260;
+  const heroStyle = {
+    height: heroHeight,
+    background:
+      "linear-gradient( rgba(3,37,65,0.55), rgba(3,37,65,0.55) ), url('https://images.unsplash.com/photo-1507525428034-b723cf961d3e') center/cover no-repeat",
+    color: "white",
+  };
 
   return (
     <div style={{ background: "#f4f8fb", color: "#222", minHeight: "100vh" }}>
       {/* Navbar */}
-      <nav className="navbar navbar-expand-lg navbar-light bg-white shadow-sm sticky-top py-3">
+      <nav className="navbar navbar-expand-lg navbar-light bg-white shadow-sm sticky-top py-2">
         <div className="container-fluid">
           <button
-            className="btn btn-outline-primary me-3"
+            className="btn btn-outline-primary me-2"
             onClick={() => setMenuOpen(true)}
             aria-label="Open menu"
             style={{
@@ -428,168 +456,152 @@ export default function DashboardPage() {
             <FaBars size={18} />
           </button>
 
-          <Link className="navbar-brand fw-bold fs-4 text-primary" to="/">
+          <Link className="navbar-brand fw-bold fs-5 text-primary me-2" to="/">
             💧 Rich Drop
           </Link>
 
-          <form
-            className="d-flex mx-auto w-50"
-            onSubmit={(e) => {
-              e.preventDefault();
-              setPage(1);
-              fetchProducts({ params: { ...buildParams(), page: 1 } });
-            }}
-            style={{ gap: 8 }}
-          >
-            <input
-              className="form-control rounded-pill px-3 shadow-sm"
-              type="search"
-              value={query}
-              onChange={onSearchChange}
-              placeholder="Search for water purifiers, parts, bottles..."
-              aria-label="Search products"
-              style={{ height: 44 }}
-            />
-
-            <button
-              className="btn btn-primary ms-2 rounded-pill px-4"
-              type="submit"
-              style={{ height: 44 }}
-            >
-              Search
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-outline-secondary ms-2 rounded-pill"
-              onClick={openFilterModal}
-              title="Filters"
-              style={{
-                height: 44,
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
+          {/* Desktop search (center) */}
+          {!isMobile ? (
+            <form
+              className="d-flex mx-auto w-50"
+              onSubmit={(e) => {
+                e.preventDefault();
+                setPage(1);
+                fetchProducts({ params: { ...buildParams(), page: 1 } });
               }}
+              style={{ gap: 8 }}
             >
-              <FaFilter /> Filters
-            </button>
+              <input
+                className="form-control rounded-pill px-3 shadow-sm"
+                type="search"
+                value={query}
+                onChange={onSearchChange}
+                placeholder="Search for water purifiers, parts, bottles..."
+                aria-label="Search products"
+                style={{ height: 44 }}
+              />
 
-            <button
-              type="button"
-              className="btn btn-success ms-2 rounded-pill d-none d-md-inline-flex align-items-center"
-              onClick={goToBuilder}
-              title="Build your RO"
-              style={{ whiteSpace: "nowrap", height: 44 }}
-            >
-              <FaCube className="me-2" /> Build your RO
-            </button>
-          </form>
-
-          <div className="d-flex align-items-center" style={{ gap: 8 }}>
-            <div className="dropdown me-2">
               <button
-                className="btn btn-outline-secondary dropdown-toggle rounded-pill"
-                type="button"
-                id="pagesDropdown"
-                data-bs-toggle="dropdown"
-                aria-expanded="false"
+                className="btn btn-primary ms-2 rounded-pill px-4"
+                type="submit"
+                style={{ height: 44 }}
               >
-                Pages
+                Search
               </button>
-              <ul
-                className="dropdown-menu dropdown-menu-end"
-                aria-labelledby="pagesDropdown"
-              >
-                <li>
-                  <Link
-                    className="dropdown-item"
-                    to="/water-dispenser"
-                    onClick={() => setMenuOpen(false)}
-                  >
-                    Water Dispensers
-                  </Link>
-                </li>
-                <li>
-                  <Link
-                    className="dropdown-item"
-                    to="/domestic-ro"
-                    onClick={() => setMenuOpen(false)}
-                  >
-                    Domestic RO
-                  </Link>
-                </li>
-                <li>
-                  <Link
-                    className="dropdown-item"
-                    to="/offers"
-                    onClick={() => setMenuOpen(false)}
-                  >
-                    Offers
-                  </Link>
-                </li>
-                <li>
-                  <Link
-                    className="dropdown-item"
-                    to="/my-orders"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      if (!isAuthenticated()) navigate("/login");
-                    }}
-                  >
-                    My Orders
-                  </Link>
-                </li>
-                <li>
-                  <Link
-                    className="dropdown-item"
-                    to="/wishlist"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      if (!isAuthenticated()) navigate("/login");
-                    }}
-                  >
-                    Wishlist
-                  </Link>
-                </li>
-                <li>
-                  <hr className="dropdown-divider" />
-                </li>
-                <li>
-                  <button
-                    className="dropdown-item"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      if (!isAuthenticated()) navigate("/login");
-                      else goToBuilder();
-                    }}
-                  >
-                    Build your RO
-                  </button>
-                </li>
-              </ul>
-            </div>
 
-            <button
-              className="btn btn-outline-primary me-2 rounded-pill"
-              onClick={() => {
-                if (!isAuthenticated()) navigate("/login");
-                else navigate("/cart");
-              }}
-              style={{ height: 44 }}
-            >
-              <FaShoppingCart className="me-1" /> Cart
-            </button>
-            <button
-              className="btn btn-outline-secondary rounded-pill"
-              onClick={() => {
-                if (!isAuthenticated()) navigate("/login");
-                else navigate("/AccountPage");
-              }}
-              style={{ height: 44 }}
-            >
-              <FaUserCircle className="me-1" /> Account
-            </button>
-          </div>
+              <button
+                type="button"
+                className="btn btn-outline-secondary ms-2 rounded-pill"
+                onClick={openFilterModal}
+                title="Filters"
+                style={{
+                  height: 44,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                }}
+              >
+                <FaFilter /> Filters
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-success ms-2 rounded-pill d-none d-md-inline-flex align-items-center"
+                onClick={goToBuilder}
+                title="Build your RO"
+                style={{ whiteSpace: "nowrap", height: 44 }}
+              >
+                <FaCube className="me-2" /> Build your RO
+              </button>
+            </form>
+          ) : (
+            // Mobile compact controls
+            <div className="d-flex ms-auto align-items-center" style={{ gap: 8 }}>
+              <button
+                className="btn btn-outline-secondary rounded-circle"
+                onClick={() => setMobileSearchOpen(true)}
+                aria-label="Open search"
+                style={{ width: 44, height: 44 }}
+              >
+                <FaSearch />
+              </button>
+
+              <button
+                className="btn btn-outline-secondary rounded-pill"
+                onClick={openFilterModal}
+                aria-label="Filters"
+                style={{ height: 40, padding: "6px 10px" }}
+              >
+                <FaFilter />
+              </button>
+
+              <button
+                className="btn btn-outline-primary rounded-pill"
+                onClick={() => {
+                  if (!isAuthenticated()) navigate("/login");
+                  else navigate("/cart");
+                }}
+                style={{ height: 40 }}
+              >
+                <FaShoppingCart />
+              </button>
+            </div>
+          )}
+
+          {/* Right side actions (desktop) */}
+          {!isMobile && (
+            <div className="d-flex align-items-center" style={{ gap: 8 }}>
+              <div className="dropdown me-2">
+                <button
+                  className="btn btn-outline-secondary dropdown-toggle rounded-pill"
+                  type="button"
+                  id="pagesDropdown"
+                  data-bs-toggle="dropdown"
+                  aria-expanded="false"
+                >
+                  Pages
+                </button>
+                <ul className="dropdown-menu dropdown-menu-end" aria-labelledby="pagesDropdown">
+                  <li>
+                    <Link className="dropdown-item" to="/water-dispenser">
+                      Water Dispensers
+                    </Link>
+                  </li>
+                  <li>
+                    <Link className="dropdown-item" to="/domestic-ro">
+                      Domestic RO
+                    </Link>
+                  </li>
+                  <li>
+                    <Link className="dropdown-item" to="/offers">
+                      Offers
+                    </Link>
+                  </li>
+                </ul>
+              </div>
+
+              <button
+                className="btn btn-outline-primary me-2 rounded-pill"
+                onClick={() => {
+                  if (!isAuthenticated()) navigate("/login");
+                  else navigate("/cart");
+                }}
+                style={{ height: 44 }}
+              >
+                <FaShoppingCart className="me-1" /> Cart
+              </button>
+              <button
+                className="btn btn-outline-secondary rounded-pill"
+                onClick={() => {
+                  if (!isAuthenticated()) navigate("/login");
+                  else navigate("/AccountPage");
+                }}
+                style={{ height: 44 }}
+              >
+                <FaUserCircle className="me-1" /> Account
+              </button>
+            </div>
+          )}
         </div>
       </nav>
 
@@ -598,9 +610,9 @@ export default function DashboardPage() {
         {menuOpen && (
           <>
             <motion.div
-              initial={{ x: -400 }}
+              initial={{ x: -600 }}
               animate={{ x: 0 }}
-              exit={{ x: -400 }}
+              exit={{ x: -600 }}
               transition={{ type: "tween", duration: 0.22 }}
               className="position-fixed top-0 start-0 h-100 bg-white shadow"
               style={{
@@ -624,15 +636,10 @@ export default function DashboardPage() {
                 </button>
               </div>
 
-              <div
-                style={{ flex: 1, overflowY: "auto", padding: "1rem 0.75rem" }}
-              >
+              <div style={{ flex: 1, overflowY: "auto", padding: "1rem 0.75rem" }}>
                 <ul className="list-unstyled mb-0" style={{ lineHeight: 1.8 }}>
                   <li className="mb-3 px-3">
-                    <div
-                      className="fw-semibold d-flex align-items-center"
-                      style={{ gap: 10 }}
-                    >
+                    <div className="fw-semibold d-flex align-items-center" style={{ gap: 10 }}>
                       <FaHome /> <span style={{ fontSize: 16 }}>Welcome</span>
                     </div>
                   </li>
@@ -646,6 +653,7 @@ export default function DashboardPage() {
                       <FaBox className="me-3 text-primary" /> Domestic RO System
                     </Link>
                   </li>
+
                   <li className="px-3 mb-2">
                     <Link
                       to="/domestic-spares"
@@ -655,16 +663,17 @@ export default function DashboardPage() {
                       <FaBox className="me-3 text-primary" /> Domestic Spares
                     </Link>
                   </li>
+
                   <li className="px-3 mb-2">
                     <Link
                       to="/industrial-ro"
                       className="text-decoration-none text-dark d-flex align-items-center"
                       onClick={() => setMenuOpen(false)}
                     >
-                      <FaBox className="me-3 text-primary" /> Industrial RO
-                      System
+                      <FaBox className="me-3 text-primary" /> Industrial RO System
                     </Link>
                   </li>
+
                   <li className="px-3 mb-2">
                     <Link
                       to="/industrial-spares"
@@ -674,6 +683,7 @@ export default function DashboardPage() {
                       <FaBox className="me-3 text-primary" /> Industrial Spares
                     </Link>
                   </li>
+
                   <li className="px-3 mb-2">
                     <Link
                       to="/water-dispenser"
@@ -705,8 +715,7 @@ export default function DashboardPage() {
                       className="text-decoration-none text-dark d-flex align-items-center"
                       onClick={() => setMenuOpen(false)}
                     >
-                      <FaUserFriends className="me-3 text-primary" /> Service
-                      Request
+                      <FaUserFriends className="me-3 text-primary" /> Service Request
                     </Link>
                   </li>
                 </ul>
@@ -740,38 +749,82 @@ export default function DashboardPage() {
         )}
       </AnimatePresence>
 
+      {/* Mobile Search Overlay */}
+      <AnimatePresence>
+        {mobileSearchOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="position-fixed top-0 start-0 w-100 h-100 d-flex align-items-start"
+            style={{ background: "rgba(0,0,0,0.45)", zIndex: 2000 }}
+            onClick={() => setMobileSearchOpen(false)}
+          >
+            <motion.div
+              initial={{ y: -40 }}
+              animate={{ y: 0 }}
+              exit={{ y: -40 }}
+              transition={{ duration: 0.18 }}
+              className="container pt-4"
+              style={{ maxWidth: 900 }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="card p-3 rounded-3">
+                <div className="d-flex gap-2 align-items-center">
+                  <input
+                    autoFocus
+                    className="form-control rounded-pill px-3"
+                    value={query}
+                    onChange={onSearchChange}
+                    placeholder="Search products..."
+                    aria-label="Search products"
+                    style={{ height: 44 }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        setMobileSearchOpen(false);
+                        fetchProducts({ params: { ...buildParams(), page: 1 } });
+                      }
+                    }}
+                  />
+                  <button
+                    className="btn btn-primary rounded-pill"
+                    onClick={() => {
+                      setMobileSearchOpen(false);
+                      fetchProducts({ params: { ...buildParams(), page: 1 } });
+                    }}
+                    aria-label="Search"
+                  >
+                    Search
+                  </button>
+                </div>
+                <div className="mt-3 d-flex gap-2">
+                  <button className="btn btn-outline-secondary" onClick={openFilterModal}>
+                    Filters
+                  </button>
+                  <button className="btn btn-outline-success" onClick={() => { setMobileSearchOpen(false); goToBuilder(); }}>
+                    Build your RO
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Filter modal */}
       {filterOpen && (
-        <div
-          className="modal fade show d-block"
-          tabIndex={-1}
-          role="dialog"
-          aria-modal="true"
-          style={{ background: "rgba(0,0,0,0.4)", zIndex: 2000 }}
-        >
-          <div
-            className="modal-dialog modal-dialog-centered modal-lg"
-            role="document"
-          >
+        <div className="modal fade show d-block" tabIndex={-1} role="dialog" aria-modal="true" style={{ background: "rgba(0,0,0,0.4)", zIndex: 2000 }}>
+          <div className="modal-dialog modal-dialog-centered modal-lg" role="document">
             <div className="modal-content rounded-3">
               <div className="modal-header">
                 <h5 className="modal-title">Filters</h5>
-                <button
-                  type="button"
-                  className="btn-close"
-                  aria-label="Close"
-                  onClick={cancelModal}
-                />
+                <button type="button" className="btn-close" aria-label="Close" onClick={cancelModal} />
               </div>
               <div className="modal-body">
                 <div className="row g-3">
                   <div className="col-md-6">
                     <label className="form-label">Category</label>
-                    <select
-                      className="form-select"
-                      value={tempCategory}
-                      onChange={(e) => setTempCategory(e.target.value)}
-                    >
+                    <select className="form-select" value={tempCategory} onChange={(e) => setTempCategory(e.target.value)}>
                       <option value="">All categories</option>
                       {availableCategories.map((c) => (
                         <option key={c} value={c}>
@@ -783,11 +836,7 @@ export default function DashboardPage() {
 
                   <div className="col-md-6">
                     <label className="form-label">Brand</label>
-                    <select
-                      className="form-select"
-                      value={tempBrand}
-                      onChange={(e) => setTempBrand(e.target.value)}
-                    >
+                    <select className="form-select" value={tempBrand} onChange={(e) => setTempBrand(e.target.value)}>
                       <option value="">All brands</option>
                       {availableBrands.map((b) => (
                         <option key={b} value={b}>
@@ -799,35 +848,17 @@ export default function DashboardPage() {
 
                   <div className="col-md-6">
                     <label className="form-label">Price Min</label>
-                    <input
-                      type="number"
-                      className="form-control"
-                      value={tempPriceMin}
-                      onChange={(e) => setTempPriceMin(e.target.value)}
-                      placeholder="Min"
-                      min="0"
-                    />
+                    <input type="number" className="form-control" value={tempPriceMin} onChange={(e) => setTempPriceMin(e.target.value)} placeholder="Min" min="0" />
                   </div>
 
                   <div className="col-md-6">
                     <label className="form-label">Price Max</label>
-                    <input
-                      type="number"
-                      className="form-control"
-                      value={tempPriceMax}
-                      onChange={(e) => setTempPriceMax(e.target.value)}
-                      placeholder="Max"
-                      min="0"
-                    />
+                    <input type="number" className="form-control" value={tempPriceMax} onChange={(e) => setTempPriceMax(e.target.value)} placeholder="Max" min="0" />
                   </div>
 
                   <div className="col-md-6">
                     <label className="form-label">Minimum Rating</label>
-                    <select
-                      className="form-select"
-                      value={tempMinRating}
-                      onChange={(e) => setTempMinRating(e.target.value)}
-                    >
+                    <select className="form-select" value={tempMinRating} onChange={(e) => setTempMinRating(e.target.value)}>
                       <option value="">Any</option>
                       <option value="4">4 & up</option>
                       <option value="3">3 & up</option>
@@ -838,13 +869,7 @@ export default function DashboardPage() {
 
                   <div className="col-md-6 d-flex align-items-center">
                     <div className="form-check">
-                      <input
-                        className="form-check-input"
-                        type="checkbox"
-                        id="tempInStock"
-                        checked={tempInStockOnly}
-                        onChange={(e) => setTempInStockOnly(e.target.checked)}
-                      />
+                      <input className="form-check-input" type="checkbox" id="tempInStock" checked={tempInStockOnly} onChange={(e) => setTempInStockOnly(e.target.checked)} />
                       <label className="form-check-label" htmlFor="tempInStock">
                         In stock only
                       </label>
@@ -853,11 +878,7 @@ export default function DashboardPage() {
 
                   <div className="col-12">
                     <label className="form-label">Sort by</label>
-                    <select
-                      className="form-select"
-                      value={tempSort}
-                      onChange={(e) => setTempSort(e.target.value)}
-                    >
+                    <select className="form-select" value={tempSort} onChange={(e) => setTempSort(e.target.value)}>
                       <option value="relevance">Relevance</option>
                       <option value="newest">Newest</option>
                       <option value="price_asc">Price: Low to High</option>
@@ -869,18 +890,10 @@ export default function DashboardPage() {
               </div>
 
               <div className="modal-footer">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={cancelModal}
-                >
+                <button type="button" className="btn btn-secondary" onClick={cancelModal}>
                   Cancel
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={applyFiltersFromModal}
-                >
+                <button type="button" className="btn btn-primary" onClick={applyFiltersFromModal}>
                   Apply Filters
                 </button>
               </div>
@@ -890,27 +903,13 @@ export default function DashboardPage() {
       )}
 
       {/* Hero */}
-      <div
-        className="text-center d-flex align-items-center justify-content-center"
-        style={{
-          height: heroHeight,
-          background:
-            "linear-gradient( rgba(3,37,65,0.55), rgba(3,37,65,0.55) ), url('https://images.unsplash.com/photo-1507525428034-b723cf961d3e') center/cover no-repeat",
-          color: "white",
-        }}
-      >
+      <div className="text-center d-flex align-items-center justify-content-center" style={heroStyle}>
         <div className="p-4 rounded-4" style={{ maxWidth: 1100 }}>
-          <motion.h1
-            initial={{ opacity: 0, y: -20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.8 }}
-            className="fw-bold display-5"
-          >
+          <motion.h1 initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.8 }} className="fw-bold display-5">
             Rich Drop — Premium Hydration
           </motion.h1>
           <p className="lead mt-3" style={{ opacity: 0.95 }}>
-            Explore curated purifiers, parts, and accessories — best offers
-            updated daily.
+            Explore curated purifiers, parts, and accessories — best offers updated daily.
           </p>
         </div>
       </div>
@@ -919,9 +918,7 @@ export default function DashboardPage() {
       <div className="container my-5">
         <div className="d-flex justify-content-between align-items-center mb-3">
           <h2 className="fw-bold mb-0 text-primary">Top Deals for You</h2>
-          <small className="text-muted">
-            {loadingProducts ? "Loading..." : `${totalResults} items`}
-          </small>
+          <small className="text-muted">{loadingProducts ? "Loading..." : `${totalResults} items`}</small>
         </div>
 
         {serverError && <div className="alert alert-danger">{serverError}</div>}
@@ -929,18 +926,11 @@ export default function DashboardPage() {
         <div className="row g-4">
           {visibleProducts && visibleProducts.length ? (
             visibleProducts.map((product) => (
-              <ProductCard
-                key={product._id || product.id}
-                product={product}
-                onAddToCart={() => handleAddToCart(product)}
-                imageHeight={cardImageHeight}
-              />
+              <ProductCard key={product._id || product.id} product={product} onAddToCart={() => handleAddToCart(product)} imageHeight={cardImageHeight} />
             ))
           ) : (
             <div className="col-12">
-              <div className="text-center py-5 text-muted">
-                {loadingProducts ? "Loading products..." : "No products found."}
-              </div>
+              <div className="text-center py-5 text-muted">{loadingProducts ? "Loading products..." : "No products found."}</div>
             </div>
           )}
         </div>
@@ -948,23 +938,13 @@ export default function DashboardPage() {
         {/* Pagination */}
         <div className="d-flex justify-content-between align-items-center mt-4">
           <div>
-            <small className="text-muted">
-              Showing page {page} of {totalPages}
-            </small>
+            <small className="text-muted">Showing page {page} of {totalPages}</small>
           </div>
           <div>
-            <button
-              className="btn btn-outline-secondary me-2"
-              disabled={page <= 1}
-              onClick={() => goToPage(page - 1)}
-            >
+            <button className="btn btn-outline-secondary me-2" disabled={page <= 1} onClick={() => goToPage(page - 1)}>
               Previous
             </button>
-            <button
-              className="btn btn-outline-secondary"
-              disabled={page >= totalPages}
-              onClick={() => goToPage(page + 1)}
-            >
+            <button className="btn btn-outline-secondary" disabled={page >= totalPages} onClick={() => goToPage(page + 1)}>
               Next
             </button>
           </div>
@@ -972,37 +952,13 @@ export default function DashboardPage() {
       </div>
 
       {/* Footer */}
-      <footer
-        className="text-center py-4"
-        style={{ background: "#0a1a2f", color: "#fff" }}
-      >
+      <footer className="text-center py-4" style={{ background: "#0a1a2f", color: "#fff" }}>
         <p className="mb-1">💧 Rich Drop — Premium Hydration</p>
         <small>© 2025 Rich Drop. All Rights Reserved.</small>
       </footer>
 
       {/* WhatsApp */}
-      <a
-        href="https://wa.me/9843515552"
-        target="_blank"
-        rel="noopener noreferrer"
-        className="position-fixed"
-        style={{
-          bottom: "22px",
-          right: "22px",
-          background: "#25D366",
-          color: "white",
-          borderRadius: "50%",
-          width: "64px",
-          height: "64px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          fontSize: "30px",
-          boxShadow: "0 6px 18px rgba(0,0,0,0.25)",
-          zIndex: 2000,
-        }}
-        aria-label="Contact on WhatsApp"
-      >
+      <a href="https://wa.me/9843515552" target="_blank" rel="noopener noreferrer" className="position-fixed" style={{ bottom: "22px", right: "22px", background: "#25D366", color: "white", borderRadius: "50%", width: "64px", height: "64px", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "30px", boxShadow: "0 6px 18px rgba(0,0,0,0.25)", zIndex: 2000 }} aria-label="Contact on WhatsApp">
         <FaWhatsapp />
       </a>
     </div>
@@ -1012,87 +968,28 @@ export default function DashboardPage() {
 // ProductCard component with larger image and tasteful shadow
 function ProductCard({ product, onAddToCart, imageHeight = 220 }) {
   const [loaded, setLoaded] = useState(false);
-  const src =
-    product.image ||
-    (product.images && product.images[0]) ||
-    `https://source.unsplash.com/600x600/?water,bottle&sig=${
-      product._id || product.id
-    }`;
+  const src = product.image || (product.images && product.images[0]) || `https://source.unsplash.com/600x600/?water,bottle&sig=${product._id || product.id}`;
 
   return (
-    <motion.div
-      className="col-6 col-sm-6 col-md-4 col-lg-3"
-      whileHover={{ y: -6, scale: 1.02 }}
-      style={{ display: "flex" }}
-    >
-      <div
-        className="card border-0 shadow-sm h-100 rounded-4"
-        style={{ flex: 1 }}
-      >
-        <div
-          style={{
-            height: imageHeight,
-            overflow: "hidden",
-            borderTopLeftRadius: 12,
-            borderTopRightRadius: 12,
-            background: "#f7f9fb",
-            display: "grid",
-            placeItems: "center",
-          }}
-        >
-          <img
-            src={src}
-            className="card-img-top"
-            alt={product.name || product.title || "Product"}
-            style={{
-              height: "100%",
-              width: "100%",
-              objectFit: "cover",
-              transition: "opacity 0.36s ease",
-              opacity: loaded ? 1 : 0,
-            }}
-            onLoad={() => setLoaded(true)}
-            onError={(e) => {
-              e.currentTarget.onerror = null;
-              e.currentTarget.src = "/placeholder.png";
-              setLoaded(true);
-            }}
-          />
+    <motion.div className="col-6 col-sm-6 col-md-4 col-lg-3" whileHover={{ y: -6, scale: 1.02 }} style={{ display: "flex" }}>
+      <div className="card border-0 shadow-sm h-100 rounded-4" style={{ flex: 1 }}>
+        <div style={{ height: imageHeight, overflow: "hidden", borderTopLeftRadius: 12, borderTopRightRadius: 12, background: "#f7f9fb", display: "grid", placeItems: "center" }}>
+          <img src={src} className="card-img-top" alt={product.name || product.title || "Product"} style={{ height: "100%", width: "100%", objectFit: "cover", transition: "opacity 0.36s ease", opacity: loaded ? 1 : 0 }} onLoad={() => setLoaded(true)} onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = "/placeholder.png"; setLoaded(true); }} />
         </div>
 
         <div className="card-body d-flex flex-column">
           <div style={{ minHeight: 54 }}>
-            <h6 className="fw-semibold text-dark" style={{ fontSize: 15 }}>
-              {product.name || product.title}
-            </h6>
-            <div
-              className="small text-muted"
-              style={{ fontSize: 13, marginTop: 6 }}
-            >
-              {product.category || ""}
-            </div>
+            <h6 className="fw-semibold text-dark" style={{ fontSize: 15 }}>{product.name || product.title}</h6>
+            <div className="small text-muted" style={{ fontSize: 13, marginTop: 6 }}>{product.category || ""}</div>
           </div>
 
           <div className="d-flex align-items-center justify-content-between mt-3">
             <div>
-              <div className="text-primary fs-5 fw-bold">
-                ₹ {product.price || product.mrp || 0}
-              </div>
-              {product.mrp && product.mrp !== product.price ? (
-                <div
-                  className="small text-muted"
-                  style={{ textDecoration: "line-through" }}
-                >
-                  ₹ {product.mrp}
-                </div>
-              ) : null}
+              <div className="text-primary fs-5 fw-bold">₹ {product.price || product.mrp || 0}</div>
+              {product.mrp && product.mrp !== product.price ? <div className="small text-muted" style={{ textDecoration: "line-through" }}>₹ {product.mrp}</div> : null}
             </div>
 
-            <button
-              className="btn btn-primary rounded-pill px-3"
-              onClick={onAddToCart}
-              style={{ whiteSpace: "nowrap" }}
-            >
+            <button className="btn btn-primary rounded-pill px-3" onClick={onAddToCart} style={{ whiteSpace: "nowrap" }}>
               Add to Cart
             </button>
           </div>
