@@ -41,10 +41,12 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
   };
 
   const [form, setForm] = useState(initial);
+  // store original server strings (e.g. "/uploads/..." or "filename.jpg")
   const [existingImages, setExistingImages] = useState([]);
   const [newFiles, setNewFiles] = useState([]);
   const [saving, setSaving] = useState(false);
 
+  // reset when product changes
   useEffect(() => {
     if (!product) {
       setForm(initial);
@@ -58,8 +60,13 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
         category: product.category || CATEGORY_OPTIONS[0].slug,
       });
 
-      // keep original strings from server (we preview via makeUrl)
-      const imgs = Array.isArray(product.images) ? product.images : [];
+      // normalize server-sent images to an array of strings
+      let imgs = [];
+      if (Array.isArray(product.images)) imgs = product.images.slice();
+      else if (product.images && typeof product.images === "string")
+        imgs = [product.images];
+      else if (product.image && typeof product.image === "string")
+        imgs = [product.image];
       setExistingImages(imgs);
     }
     setNewFiles([]);
@@ -96,6 +103,12 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
           (u) => !existingImages.includes(u)
         );
         if (toRemove.length) fd.append("removeImages", toRemove.join(","));
+      } else if (product && product.image && !Array.isArray(product.images)) {
+        // if server stored primary image as product.image string
+        if (!existingImages.includes(product.image)) {
+          // removed primary image: notify server by removeImages with basename
+          fd.append("removeImages", product.image);
+        }
       }
 
       let res;
@@ -121,6 +134,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
       alert(msg);
     } finally {
       setSaving(false);
+      setNewFiles([]);
     }
   };
 
@@ -162,6 +176,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                   onChange={(e) =>
                     setForm((s) => ({ ...s, name: e.target.value }))
                   }
+                  aria-label="Product name"
                 />
               </div>
 
@@ -175,6 +190,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                   onChange={(e) =>
                     setForm((s) => ({ ...s, description: e.target.value }))
                   }
+                  aria-label="Product description"
                 />
               </div>
 
@@ -191,6 +207,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                     onChange={(e) =>
                       setForm((s) => ({ ...s, price: e.target.value }))
                     }
+                    aria-label="Price"
                   />
                 </div>
 
@@ -204,6 +221,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                     onChange={(e) =>
                       setForm((s) => ({ ...s, stock: e.target.value }))
                     }
+                    aria-label="Stock"
                   />
                 </div>
 
@@ -215,6 +233,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                     onChange={(e) =>
                       setForm((s) => ({ ...s, category: e.target.value }))
                     }
+                    aria-label="Category"
                   >
                     {CATEGORY_OPTIONS.map((c) => (
                       <option key={c.slug} value={c.slug}>
@@ -271,6 +290,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                   multiple
                   accept="image/*"
                   onChange={handleFiles}
+                  aria-label="Upload images"
                 />
                 <div className="mt-2 small text-muted">
                   {newFiles.length > 0
@@ -366,7 +386,14 @@ export default function AdminProducts() {
   };
 
   const openEdit = (p) => {
-    setEditing(p);
+    // ensure images shape is stable for the modal
+    const normalized = { ...p };
+    if (!Array.isArray(normalized.images) && normalized.image) {
+      normalized.images = [normalized.image];
+    } else if (!normalized.images) {
+      normalized.images = [];
+    }
+    setEditing(normalized);
     setShowModal(true);
   };
 
@@ -443,66 +470,84 @@ export default function AdminProducts() {
                 </tr>
               </thead>
               <tbody>
-                {products.map((p) => (
-                  <tr key={p._id}>
-                    <td>
-                      <div className="fw-semibold">{p.name}</div>
-                      <div className="text-muted small">
-                        {labelFor(p.category)}
-                      </div>
-                    </td>
-                    <td>₹ {p.price}</td>
-                    <td>{p.stock}</td>
-                    <td>
-                      <div className="d-flex gap-2">
-                        {(p.images || []).slice(0, 3).map((u, i) => (
-                          <img
-                            key={i}
-                            src={makeUrl(u)}
-                            alt=""
-                            className="rounded"
-                            style={{
-                              width: 56,
-                              height: 40,
-                              objectFit: "cover",
-                              border: "1px solid #eee",
+                {products.map((p) => {
+                  // normalize displayed images
+                  const imgs = Array.isArray(p.images)
+                    ? p.images
+                    : p.image
+                    ? [p.image]
+                    : [];
+                  return (
+                    <tr key={p._id}>
+                      <td>
+                        <div className="fw-semibold">{p.name}</div>
+                        <div className="text-muted small">
+                          {labelFor(p.category)}
+                        </div>
+                      </td>
+                      <td>₹ {p.price}</td>
+                      <td>{p.stock}</td>
+                      <td>
+                        <div className="d-flex gap-2">
+                          {imgs.slice(0, 3).map((u, i) => (
+                            <img
+                              key={`${p._id}-${i}`}
+                              src={makeUrl(u)}
+                              alt=""
+                              className="rounded"
+                              style={{
+                                width: 56,
+                                height: 40,
+                                objectFit: "cover",
+                                border: "1px solid #eee",
+                              }}
+                              onError={(e) => {
+                                e.currentTarget.onerror = null;
+                                e.currentTarget.src = "/placeholder.png";
+                              }}
+                            />
+                          ))}
+                        </div>
+                      </td>
+                      <td>
+                        <div className="d-flex gap-2">
+                          <button
+                            className="btn btn-sm btn-outline-primary"
+                            onClick={() => openEdit(p)}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            className="btn btn-sm btn-outline-danger"
+                            onClick={() => remove(p)}
+                          >
+                            Delete
+                          </button>
+                          <button
+                            className="btn btn-sm btn-outline-secondary"
+                            onClick={() => {
+                              const dup = {
+                                ...p,
+                                _id: undefined,
+                                name: `${p.name} (copy)`,
+                                // keep images/ image as-is for editing
+                                images: Array.isArray(p.images)
+                                  ? p.images.slice()
+                                  : p.image
+                                  ? [p.image]
+                                  : [],
+                              };
+                              setEditing(dup);
+                              setShowModal(true);
                             }}
-                          />
-                        ))}
-                      </div>
-                    </td>
-                    <td>
-                      <div className="d-flex gap-2">
-                        <button
-                          className="btn btn-sm btn-outline-primary"
-                          onClick={() => openEdit(p)}
-                        >
-                          Edit
-                        </button>
-                        <button
-                          className="btn btn-sm btn-outline-danger"
-                          onClick={() => remove(p)}
-                        >
-                          Delete
-                        </button>
-                        <button
-                          className="btn btn-sm btn-outline-secondary"
-                          onClick={() => {
-                            const dup = {
-                              ...p,
-                              _id: undefined,
-                              name: `${p.name} (copy)`,
-                            };
-                            setEditing(dup);
-                            setShowModal(true);
-                          }}
-                        >
-                          Duplicate
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          >
+                            Duplicate
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
