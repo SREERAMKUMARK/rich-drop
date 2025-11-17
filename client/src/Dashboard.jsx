@@ -19,6 +19,7 @@ import { Link, useNavigate } from "react-router-dom";
 import api from "./api";
 import { useCart } from "./CartContext";
 import socket, { ensureConnected } from "./socket";
+import makeUrl from "./utils/makeUrl";
 
 /**
  * DashboardPage (improved design)
@@ -27,17 +28,6 @@ import socket, { ensureConnected } from "./socket";
  * - larger product cards (image 220-260px), better spacing & shadows
  * - keeps existing features (filters, socket realtime, addToCart)
  */
-
-// API base used to normalize image paths (server may return '/uploads/...' etc)
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3001";
-
-function getImageUrl(u) {
-  if (!u) return "/placeholder.png";
-  if (/^https?:\/\//i.test(u)) return u;
-  // remove duplicated slashes and combine
-  if (u.startsWith("/")) return `${API_BASE.replace(/\/$/, "")}${u}`;
-  return `${API_BASE.replace(/\/$/, "")}/${u.replace(/^\/+/, "")}`;
-}
 
 // small debounce util
 function debounce(fn, wait = 300) {
@@ -129,9 +119,9 @@ export default function DashboardPage() {
       const normalized = items.map((p) => {
         const copy = { ...p };
         if (Array.isArray(copy.images)) {
-          copy.images = copy.images.map((u) => getImageUrl(u));
+          copy.images = copy.images.map((u) => makeUrl(u));
         }
-        if (copy.image) copy.image = getImageUrl(copy.image);
+        if (copy.image) copy.image = makeUrl(copy.image);
         return copy;
       });
       setProducts(normalized);
@@ -195,11 +185,9 @@ export default function DashboardPage() {
               String(p._id || p.id) === String(pid)
                 ? {
                     ...product,
-                    image: product.image
-                      ? getImageUrl(product.image)
-                      : product.image,
+                    image: product.image ? makeUrl(product.image) : product.image,
                     images: Array.isArray(product.images)
-                      ? product.images.map(getImageUrl)
+                      ? product.images.map(makeUrl)
                       : product.images,
                   }
                 : p
@@ -221,10 +209,9 @@ export default function DashboardPage() {
           const stockOk = !appliedInStockOnly || Number(product.stock || 0) > 0;
           if (passesCategory && passesBrand && priceOk && ratingOk && stockOk) {
             const normalized = { ...product };
-            if (normalized.image)
-              normalized.image = getImageUrl(normalized.image);
+            if (normalized.image) normalized.image = makeUrl(normalized.image);
             if (Array.isArray(normalized.images))
-              normalized.images = normalized.images.map(getImageUrl);
+              normalized.images = normalized.images.map(makeUrl);
             return [normalized, ...prev];
           }
           return prev;
@@ -243,11 +230,9 @@ export default function DashboardPage() {
             String(p._id || p.id) === String(pid)
               ? {
                   ...product,
-                  image: product.image
-                    ? getImageUrl(product.image)
-                    : product.image,
+                  image: product.image ? makeUrl(product.image) : product.image,
                   images: Array.isArray(product.images)
-                    ? product.images.map(getImageUrl)
+                    ? product.images.map(makeUrl)
                     : product.images,
                 }
               : p
@@ -1012,12 +997,15 @@ export default function DashboardPage() {
 // ProductCard component with larger image and tasteful shadow
 function ProductCard({ product, onAddToCart, imageHeight = 220 }) {
   const [loaded, setLoaded] = useState(false);
-  const src =
+
+  // Prefer product.image (already normalized by fetchProducts), else first images entry, else fallback Unsplash
+  const rawSrc =
     product.image ||
     (product.images && product.images[0]) ||
-    `https://source.unsplash.com/600x600/?water,bottle&sig=${
-      product._id || product.id
-    }`;
+    `https://source.unsplash.com/600x600/?water,bottle&sig=${product._id || product.id}`;
+
+  // Ensure final src is absolute using makeUrl (idempotent if already absolute)
+  const src = makeUrl(rawSrc);
 
   return (
     <motion.div
