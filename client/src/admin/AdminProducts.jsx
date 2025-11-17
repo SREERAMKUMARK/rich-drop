@@ -2,25 +2,20 @@
 import { useEffect, useRef, useState } from "react";
 import api from "../api";
 import socket from "../socket";
+import makeUrl from "../utils/makeUrl";
 import AdminLayout from "./AdminLayout";
 
 /**
  * AdminProducts (Bootstrap-styled, realtime)
  *
- * Notes:
- * - Store category as slug (e.g. 'domestic-ro') so frontend routing/filters work.
- * - Use VITE_API_BASE and VITE_UPLOADS_BASE (set these in Vercel) so image URLs are built
- *   against the backend origin rather than the frontend origin.
+ * Uses shared makeUrl() from client/src/utils/makeUrl.js so image URL resolution
+ * is consistent between admin and storefront. Server should store images as:
+ *  - absolute URLs (https://...), or
+ *  - "/uploads/filename.jpg" or "uploads/filename.jpg", or
+ *  - bare filename "filename.jpg"
+ *
+ * makeUrl() will normalize all those to a usable browser URL.
  */
-
-// Prefer VITE_API_BASE / VITE_API_URL; fallback to your backend origin if not provided.
-const API_BASE =
-  import.meta.env.VITE_API_BASE ||
-  import.meta.env.VITE_API_URL ||
-  "https://rich-drop-server.onrender.com";
-
-const UPLOADS_BASE =
-  import.meta.env.VITE_UPLOADS_BASE || `${API_BASE.replace(/\/$/, "")}/uploads`;
 
 const CATEGORY_OPTIONS = [
   { slug: "domestic-ro", label: "Domestic RO System" },
@@ -34,27 +29,9 @@ const CATEGORY_OPTIONS = [
   { slug: "builder-step-3", label: "RO Builder — Step 3" },
 ];
 
-// helper: build usable browser URL from server-stored image string
-function makeUrl(u) {
-  if (!u) return "/placeholder.png"; // serve placeholder from frontend public/
-  if (/^data:/i.test(u)) return u; // inline base64 data URI
-  if (/^https?:\/\//i.test(u)) return u; // already absolute
-
-  // remove leading slashes
-  const cleaned = u.replace(/^\/+/, "");
-
-  // if value starts with uploads/ then map to UPLOADS_BASE
-  if (cleaned.startsWith("uploads/")) {
-    return `${UPLOADS_BASE.replace(/\/$/, "")}/${cleaned.replace(/^uploads\//, "")}`;
-  }
-
-  // otherwise prefix with API_BASE
-  return `${API_BASE.replace(/\/$/, "")}/${cleaned}`;
-}
-
 /* ---------- ProductFormModal (full form) ---------- */
 function ProductFormModal({ show, onClose, product, onSaved }) {
-  // IMPORTANT: default category uses slug (not label)
+  // category default is slug (not label)
   const initial = {
     name: "",
     description: "",
@@ -62,6 +39,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
     stock: "",
     category: CATEGORY_OPTIONS[0].slug,
   };
+
   const [form, setForm] = useState(initial);
   const [existingImages, setExistingImages] = useState([]);
   const [newFiles, setNewFiles] = useState([]);
@@ -77,10 +55,10 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
         description: product.description || "",
         price: product.price ?? "",
         stock: product.stock ?? 0,
-        // Expect server to save category as slug; fallback to first slug if missing
         category: product.category || CATEGORY_OPTIONS[0].slug,
       });
 
+      // keep original strings from server (we preview via makeUrl)
       const imgs = Array.isArray(product.images) ? product.images : [];
       setExistingImages(imgs);
     }
@@ -101,18 +79,19 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
   const submit = async (e) => {
     e.preventDefault();
     setSaving(true);
+
     try {
       const fd = new FormData();
       fd.append("name", form.name);
       fd.append("description", form.description);
       fd.append("price", form.price);
       fd.append("stock", form.stock);
-      // send category slug to server
       fd.append("category", form.category || CATEGORY_OPTIONS[0].slug);
 
       newFiles.forEach((f) => fd.append("images", f));
 
       if (product && Array.isArray(product.images)) {
+        // server-stored originals minus ones user removed
         const toRemove = (product.images || []).filter(
           (u) => !existingImages.includes(u)
         );
@@ -214,6 +193,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                     }
                   />
                 </div>
+
                 <div className="col-md-3">
                   <label className="form-label small">Stock</label>
                   <input
@@ -226,6 +206,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                     }
                   />
                 </div>
+
                 <div className="col-md-6">
                   <label className="form-label small">Category</label>
                   <select
@@ -261,6 +242,10 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                           height: 80,
                           objectFit: "cover",
                           width: "100%",
+                        }}
+                        onError={(e) => {
+                          e.currentTarget.onerror = null;
+                          e.currentTarget.src = "/placeholder.png";
                         }}
                       />
                       <div className="mt-2 d-flex justify-content-between">
@@ -462,7 +447,9 @@ export default function AdminProducts() {
                   <tr key={p._id}>
                     <td>
                       <div className="fw-semibold">{p.name}</div>
-                      <div className="text-muted small">{labelFor(p.category)}</div>
+                      <div className="text-muted small">
+                        {labelFor(p.category)}
+                      </div>
                     </td>
                     <td>₹ {p.price}</td>
                     <td>{p.stock}</td>
