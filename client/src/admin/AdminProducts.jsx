@@ -3,16 +3,24 @@ import { useEffect, useRef, useState } from "react";
 import api from "../api";
 import socket from "../socket";
 import AdminLayout from "./AdminLayout";
-import makeUrl from "../utils/makeUrl";
 
 /**
  * AdminProducts (Bootstrap-styled, realtime)
  *
  * Notes:
  * - Store category as slug (e.g. 'domestic-ro') so frontend routing/filters work.
- * - Uses shared makeUrl utility (client/src/utils/makeUrl.js) so image URL building
- *   is consistent across admin and storefront.
+ * - Use VITE_API_BASE and VITE_UPLOADS_BASE (set these in Vercel) so image URLs are built
+ *   against the backend origin rather than the frontend origin.
  */
+
+// Prefer VITE_API_BASE / VITE_API_URL; fallback to your backend origin if not provided.
+const API_BASE =
+  import.meta.env.VITE_API_BASE ||
+  import.meta.env.VITE_API_URL ||
+  "https://rich-drop-server.onrender.com";
+
+const UPLOADS_BASE =
+  import.meta.env.VITE_UPLOADS_BASE || `${API_BASE.replace(/\/$/, "")}/uploads`;
 
 const CATEGORY_OPTIONS = [
   { slug: "domestic-ro", label: "Domestic RO System" },
@@ -25,6 +33,24 @@ const CATEGORY_OPTIONS = [
   { slug: "builder-step-2", label: "RO Builder — Step 2" },
   { slug: "builder-step-3", label: "RO Builder — Step 3" },
 ];
+
+// helper: build usable browser URL from server-stored image string
+function makeUrl(u) {
+  if (!u) return "/placeholder.png"; // serve placeholder from frontend public/
+  if (/^data:/i.test(u)) return u; // inline base64 data URI
+  if (/^https?:\/\//i.test(u)) return u; // already absolute
+
+  // remove leading slashes
+  const cleaned = u.replace(/^\/+/, "");
+
+  // if value starts with uploads/ then map to UPLOADS_BASE
+  if (cleaned.startsWith("uploads/")) {
+    return `${UPLOADS_BASE.replace(/\/$/, "")}/${cleaned.replace(/^uploads\//, "")}`;
+  }
+
+  // otherwise prefix with API_BASE
+  return `${API_BASE.replace(/\/$/, "")}/${cleaned}`;
+}
 
 /* ---------- ProductFormModal (full form) ---------- */
 function ProductFormModal({ show, onClose, product, onSaved }) {
