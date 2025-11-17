@@ -1,81 +1,79 @@
 // client/src/utils/makeUrl.js
-// Robust image URL builder used throughout the frontend.
-//
-// Priority for base URL (in order):
-// 1. VITE_UPLOADS_BASE (if set) -> used for upload-hosted static files
-// 2. VITE_API_BASE or VITE_API_URL (if set) -> used as backend origin
-// 3. FALLBACK_BACKEND (hardcoded; temporary emergency fallback)
-// 4. window.location.origin (last resort)
-//
-// Stores/DB values supported:
-//  - absolute URLs (https://...)
-//  - protocol-relative (//...)
-//  - data URLs (data:image/...)
-//  - leading-slash server-relative (/uploads/...)
- // - bare filenames ("abc.jpg") -> treated as /uploads/abc.jpg
+// Robust URL builder for product images.
+// Supports: absolute URLs, data URIs, "/uploads/..." server paths,
+// bare filenames ("abc.jpg") and optional VITE_UPLOADS_BASE.
 
-const env = (import.meta && import.meta.env) || {};
+const VITE_API_BASE =
+  (import.meta && import.meta.env && import.meta.env.VITE_API_BASE) || "";
+const VITE_UPLOADS_BASE =
+  (import.meta && import.meta.env && import.meta.env.VITE_UPLOADS_BASE) || "";
 
-const VITE_UPLOADS_BASE = env.VITE_UPLOADS_BASE || "";
-const VITE_API_BASE = env.VITE_API_BASE || env.VITE_API_URL || "";
-// Temporary emergency fallback — replace with your backend origin if different.
-const FALLBACK_BACKEND = "https://rich-drop-server.onrender.com";
+/* normalize base values (remove trailing slashes) */
+const API_BASE = VITE_API_BASE ? VITE_API_BASE.replace(/\/+$/, "") : "";
+const UPLOADS_BASE_RAW = VITE_UPLOADS_BASE
+  ? VITE_UPLOADS_BASE.replace(/\/+$/, "")
+  : "";
 
-function stripTrailingSlash(s) {
-  return s ? s.replace(/\/+$/, "") : s;
-}
-
-const uploadsBase = VITE_UPLOADS_BASE
-  ? stripTrailingSlash(VITE_UPLOADS_BASE)
-  : (VITE_API_BASE ? `${stripTrailingSlash(VITE_API_BASE)}/uploads` : "");
-
-const apiBase = VITE_API_BASE ? stripTrailingSlash(VITE_API_BASE) : "";
-
-// choose the best base we have
-const BEST_BASE = uploadsBase || apiBase || stripTrailingSlash(FALLBACK_BACKEND);
+/* derived uploads base:
+   - if user provided VITE_UPLOADS_BASE, use it
+   - otherwise fall back to `${API_BASE}/uploads`
+*/
+const UPLOADS_BASE = UPLOADS_BASE_RAW || (API_BASE ? `${API_BASE}/uploads` : "");
 
 /**
  * Convert image filename/path to a fully usable URL.
+ * Behavior:
+ *  - data URIs returned unchanged
+ *  - absolute URLs returned unchanged
+ *  - values starting with "/uploads/" are resolved against UPLOADS_BASE or API_BASE
+ *  - values starting with "uploads/" are treated like "/uploads/..."
+ *  - bare filenames "a.jpg" are treated as "/uploads/<name>" resolved against UPLOADS_BASE
  */
 export default function makeUrl(u) {
   if (!u) return "/placeholder.png";
 
   const s = String(u).trim();
 
-  // data URL -> return as-is
+  // data URI
   if (/^data:/i.test(s)) return s;
 
-  // absolute url (http/https) or protocol-relative (//) -> return as-is (fix protocol-relative)
+  // absolute or protocol-relative URL
   if (/^(https?:)?\/\//i.test(s)) {
+    // e.g. //cdn.example.com/..  -> keep protocol
     if (s.startsWith("//")) return `${window.location.protocol}${s}`;
     return s;
   }
 
-  // If it already starts with /uploads or uploads, map to uploads base if available,
-  // otherwise return server-relative path using BEST_BASE.
-  let normalized = s;
+  // helper: safe base (prefer UPLOADS_BASE, fallback to API_BASE, fallback to origin)
+  const originBase = API_BASE || window.location.origin || "";
+  const uploadsBase = UPLOADS_BASE || (originBase ? `${originBase}/uploads` : "/uploads");
 
-  // If bare filename (no leading slash, no path), prepend uploads/
-  if (!normalized.startsWith("/")) {
-    normalized = `/uploads/${normalized}`;
+  // Normalize incoming value to *start with* "/uploads/..."
+  let normalized;
+  if (s.startsWith("/uploads/")) {
+    normalized = s; // already good
+  } else if (s.startsWith("uploads/")) {
+    normalized = `/${s}`;
+  } else if (s.startsWith("/")) {
+    // some other absolute path on server — prefer API_BASE + path
+    normalized = s;
+  } else {
+    // bare filename -> treat as uploads/<filename>
+    normalized = `/uploads/${s}`;
   }
 
-  // If normalized now starts with /uploads and we have a VITE_UPLOADS_BASE, use it directly.
-  if (uploadsBase && normalized.startsWith("/uploads")) {
-    // remove leading slash from normalized and combine with uploadsBase
-    const tail = normalized.replace(/^\/+/, "");
-    return `${stripTrailingSlash(uploadsBase)}/${encodePathSegments(tail)}`.replace(/%2F/g, "/");
+  // Now construct final URL carefully to avoid double "/uploads" if uploadsBase already ends with "/uploads"
+  const uploadsBaseNormalized = uploadsBase.replace(/\/+$/, ""); // no trailing slash
+  if (/^\/uploads\//.test(normalized)) {
+    // normalized starts with "/uploads/..."
+    // if uploadsBaseNormalized already endsWith "/uploads", append the rest without duplicating
+    if (uploadsBaseNormalized.toLowerCase().endsWith("/uploads")) {
+      return uploadsBaseNormalized + normalized.replace(/^\/uploads/, "");
+    }
+    // otherwise simply concat
+    return uploadsBaseNormalized + normalized;
   }
 
-  // Otherwise use BEST_BASE + normalized
-  const tail = normalized.replace(/^\/+/, "");
-  return `${stripTrailingSlash(BEST_BASE)}/${encodePathSegments(tail)}`.replace(/%2F/g, "/");
-}
-
-// Helper: encode each segment but keep slashes
-function encodePathSegments(p) {
-  return p
-    .split("/")
-    .map((seg) => encodeURIComponent(seg))
-    .join("/");
+  // fallback: join originBase + normalized
+  return (originBase.replace(/\/+$/, "") || "") + normalized;
 }
