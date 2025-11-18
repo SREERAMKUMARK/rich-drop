@@ -3,13 +3,16 @@
 // Supports: absolute URLs, data URIs, "/uploads/..." server paths,
 // bare filenames ("abc.jpg") and optional VITE_UPLOADS_BASE.
 
-const VITE_API_BASE =
-  (import.meta && import.meta.env && import.meta.env.VITE_API_BASE) || "";
+/* NOTE: Vercel / your deployment uses VITE_API_URL and VITE_UPLOADS_BASE.
+   This file reads those exact names. */
+
+const VITE_API_URL =
+  (import.meta && import.meta.env && import.meta.env.VITE_API_URL) || "";
 const VITE_UPLOADS_BASE =
   (import.meta && import.meta.env && import.meta.env.VITE_UPLOADS_BASE) || "";
 
 /* normalize base values (remove trailing slashes) */
-const API_BASE = VITE_API_BASE ? VITE_API_BASE.replace(/\/+$/, "") : "";
+const API_BASE = VITE_API_URL ? VITE_API_URL.replace(/\/+$/, "") : "";
 const UPLOADS_BASE_RAW = VITE_UPLOADS_BASE
   ? VITE_UPLOADS_BASE.replace(/\/+$/, "")
   : "";
@@ -75,5 +78,6 @@ export default function makeUrl(u) {
   }
 
   // fallback: join originBase + normalized
-  return (originBase.replace(/\/+$/, "") || "") + normalized;
+  const baseNoSlash = (originBase || "").replace(/\/+$/, "");
+  return baseNoSlash + normalized;
 }
