@@ -1,565 +1,568 @@
-// client/src/admin/AdminProducts.jsx
+// client/src/HomePage.jsx
+import "bootstrap/dist/css/bootstrap.min.css";
+import { motion } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
-import api from "../api";
-import socket from "../socket";
-import makeUrl from "../utils/makeUrl";
-import AdminLayout from "./AdminLayout";
+import {
+  FaArrowRight,
+  FaAward,
+  FaBolt,
+  FaShieldAlt,
+  FaTint,
+} from "react-icons/fa";
+import { Link, useNavigate } from "react-router-dom";
+import api from "./api";
+import { useCart } from "./CartContext";
+import socket, { ensureConnected } from "./socket";
 
-/**
- * AdminProducts (Bootstrap-styled, realtime)
- *
- * Uses shared makeUrl() from client/src/utils/makeUrl.js so image URL resolution
- * is consistent between admin and storefront. Server should store images as:
- *  - absolute URLs (https://...), or
- *  - "/uploads/filename.jpg" or "uploads/filename.jpg", or
- *  - bare filename "filename.jpg"
- *
- * makeUrl() will normalize all those to a usable browser URL.
- */
+// Use the shared helper so URLs behave the same everywhere
+import makeUrl from "./utils/makeUrl";
 
-const CATEGORY_OPTIONS = [
-  { slug: "domestic-ro", label: "Domestic RO System" },
-  { slug: "domestic-spares", label: "Domestic Spares" },
-  { slug: "industrial-ro", label: "Industrial RO System" },
-  { slug: "industrial-spares", label: "Industrial Spares" },
-  { slug: "water-dispenser", label: "Water Dispenser" },
-  { slug: "other-products", label: "Other Products" },
-  { slug: "offer-products", label: "Offer Products" },
-  { slug: "builder-step-2", label: "RO Builder — Step 2" },
-  { slug: "builder-step-3", label: "RO Builder — Step 3" },
-];
+export default function HomePage() {
+  const navigate = useNavigate();
+  const { addToCart } = useCart();
 
-/* ---------- ProductFormModal (full form) ---------- */
-function ProductFormModal({ show, onClose, product, onSaved }) {
-  // category default is slug (not label)
-  const initial = {
-    name: "",
-    description: "",
-    price: "",
-    stock: "",
-    category: CATEGORY_OPTIONS[0].slug,
-  };
-
-  const [form, setForm] = useState(initial);
-  // store original server strings (e.g. "/uploads/..." or "filename.jpg")
-  const [existingImages, setExistingImages] = useState([]);
-  const [newFiles, setNewFiles] = useState([]);
-  const [saving, setSaving] = useState(false);
-
-  // reset when product changes
-  useEffect(() => {
-    if (!product) {
-      setForm(initial);
-      setExistingImages([]);
-    } else {
-      setForm({
-        name: product.name || "",
-        description: product.description || "",
-        price: product.price ?? "",
-        stock: product.stock ?? 0,
-        category: product.category || CATEGORY_OPTIONS[0].slug,
-      });
-
-      // normalize server-sent images to an array of strings
-      let imgs = [];
-      if (Array.isArray(product.images)) imgs = product.images.slice();
-      else if (product.images && typeof product.images === "string")
-        imgs = [product.images];
-      else if (product.image && typeof product.image === "string")
-        imgs = [product.image];
-      setExistingImages(imgs);
-    }
-    setNewFiles([]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [product]);
-
-  if (!show) return null;
-
-  const handleFiles = (e) => {
-    setNewFiles(Array.from(e.target.files || []));
-  };
-
-  const removeExisting = (url) => {
-    setExistingImages((s) => s.filter((u) => u !== url));
-  };
-
-  const submit = async (e) => {
-    e.preventDefault();
-    setSaving(true);
-
-    try {
-      const fd = new FormData();
-      fd.append("name", form.name);
-      fd.append("description", form.description);
-      fd.append("price", form.price);
-      fd.append("stock", form.stock);
-      fd.append("category", form.category || CATEGORY_OPTIONS[0].slug);
-
-      newFiles.forEach((f) => fd.append("images", f));
-
-      if (product && Array.isArray(product.images)) {
-        // server-stored originals minus ones user removed
-        const toRemove = (product.images || []).filter(
-          (u) => !existingImages.includes(u)
-        );
-        if (toRemove.length) fd.append("removeImages", toRemove.join(","));
-      } else if (product && product.image && !Array.isArray(product.images)) {
-        // if server stored primary image as product.image string
-        if (!existingImages.includes(product.image)) {
-          // removed primary image: notify server by removeImages with basename
-          fd.append("removeImages", product.image);
-        }
-      }
-
-      let res;
-      if (product && product._id) {
-        res = await api.put(`/api/admin/products/${product._id}`, fd, {
-          headers: { "Content-Type": "multipart/form-data" },
-        });
-      } else {
-        res = await api.post("/api/admin/products", fd, {
-          headers: { "Content-Type": "multipart/form-data" },
-        });
-      }
-
-      onSaved && onSaved(res.data);
-      onClose();
-    } catch (err) {
-      console.error("save product error", err);
-      const msg =
-        err?.response?.data?.error ||
-        (err?.response?.data && JSON.stringify(err.response.data)) ||
-        err?.message ||
-        "Failed to save product";
-      alert(msg);
-    } finally {
-      setSaving(false);
-      setNewFiles([]);
-    }
-  };
-
-  return (
-    <div
-      className="modal show d-block"
-      tabIndex={-1}
-      role="dialog"
-      onClick={onClose}
-      aria-modal="true"
-    >
-      <div
-        className="modal-dialog modal-lg modal-dialog-centered"
-        role="document"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal-content shadow-sm">
-          <div className="modal-header">
-            <h5 className="modal-title">
-              {product ? "Edit product" : "Add product"}
-            </h5>
-            <button
-              type="button"
-              className="btn-close"
-              aria-label="Close"
-              onClick={onClose}
-            />
-          </div>
-
-          <form onSubmit={submit}>
-            <div className="modal-body">
-              {/* Name */}
-              <div className="mb-3">
-                <label className="form-label small">Name</label>
-                <input
-                  className="form-control"
-                  required
-                  value={form.name}
-                  onChange={(e) =>
-                    setForm((s) => ({ ...s, name: e.target.value }))
-                  }
-                  aria-label="Product name"
-                />
-              </div>
-
-              {/* Description */}
-              <div className="mb-3">
-                <label className="form-label small">Description</label>
-                <textarea
-                  className="form-control"
-                  rows={3}
-                  value={form.description}
-                  onChange={(e) =>
-                    setForm((s) => ({ ...s, description: e.target.value }))
-                  }
-                  aria-label="Product description"
-                />
-              </div>
-
-              {/* Price / Stock / Category */}
-              <div className="row g-3 mb-3">
-                <div className="col-md-3">
-                  <label className="form-label small">Price</label>
-                  <input
-                    className="form-control"
-                    type="number"
-                    min="0"
-                    required
-                    value={form.price}
-                    onChange={(e) =>
-                      setForm((s) => ({ ...s, price: e.target.value }))
-                    }
-                    aria-label="Price"
-                  />
-                </div>
-
-                <div className="col-md-3">
-                  <label className="form-label small">Stock</label>
-                  <input
-                    className="form-control"
-                    type="number"
-                    min="0"
-                    value={form.stock}
-                    onChange={(e) =>
-                      setForm((s) => ({ ...s, stock: e.target.value }))
-                    }
-                    aria-label="Stock"
-                  />
-                </div>
-
-                <div className="col-md-6">
-                  <label className="form-label small">Category</label>
-                  <select
-                    className="form-select"
-                    value={form.category}
-                    onChange={(e) =>
-                      setForm((s) => ({ ...s, category: e.target.value }))
-                    }
-                    aria-label="Category"
-                  >
-                    {CATEGORY_OPTIONS.map((c) => (
-                      <option key={c.slug} value={c.slug}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Existing images (preview & remove) */}
-              <div className="mb-3">
-                <label className="form-label small">Existing images</label>
-                <div className="d-flex flex-wrap gap-2">
-                  {existingImages.length === 0 && (
-                    <div className="text-muted small">No existing images</div>
-                  )}
-                  {existingImages.map((u) => (
-                    <div key={u} className="card p-1" style={{ width: 120 }}>
-                      <img
-                        src={makeUrl(u)}
-                        alt=""
-                        className="img-fluid rounded"
-                        style={{
-                          height: 80,
-                          objectFit: "cover",
-                          width: "100%",
-                        }}
-                        onError={(e) => {
-                          e.currentTarget.onerror = null;
-                          e.currentTarget.src = "/placeholder.png";
-                        }}
-                      />
-                      <div className="mt-2 d-flex justify-content-between">
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-danger"
-                          onClick={() => removeExisting(u)}
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Upload new images */}
-              <div className="mb-1">
-                <label className="form-label small">Upload images (new)</label>
-                <input
-                  className="form-control"
-                  type="file"
-                  multiple
-                  accept="image/*"
-                  onChange={handleFiles}
-                  aria-label="Upload images"
-                />
-                <div className="mt-2 small text-muted">
-                  {newFiles.length > 0
-                    ? newFiles.map((f) => f.name).join(", ")
-                    : "No files selected"}
-                </div>
-              </div>
-            </div>
-
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="btn btn-outline-secondary"
-                onClick={onClose}
-                disabled={saving}
-              >
-                Cancel
-              </button>
-              <button className="btn btn-primary" disabled={saving}>
-                {saving ? "Saving..." : "Save product"}
-              </button>
-            </div>
-          </form>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/* ---------- main AdminProducts component ---------- */
-export default function AdminProducts() {
-  const [products, setProducts] = useState([]);
+  const [products, setProducts] = useState([]); // canonical list from server
   const [loading, setLoading] = useState(true);
-  const [showModal, setShowModal] = useState(false);
-  const [editing, setEditing] = useState(null);
+  const [serverError, setServerError] = useState(null);
 
-  const productsRef = useRef([]);
-  productsRef.current = products;
+  // search input state (desktop) - optional
+  const [query, setQuery] = useState("");
 
-  const load = async () => {
-    setLoading(true);
+  // local fallback filtered list when API search not available
+  const [localFiltered, setLocalFiltered] = useState(null);
+
+  // keep track of last search/request to avoid race conditions
+  const lastSearchRef = useRef(0);
+
+  // ensure socket connected for realtime
+  useEffect(() => {
     try {
-      const res = await api.get("/api/admin/products");
-      const list = Array.isArray(res.data) ? res.data : [];
-      setProducts(list);
+      ensureConnected();
+    } catch (e) {
+      console.warn("ensureConnected failed", e);
+    }
+  }, []);
+
+  // fetch products (supports optional search param)
+  const fetchProducts = async (params = {}) => {
+    setLoading(true);
+    setServerError(null);
+    const requestId = Date.now();
+    lastSearchRef.current = requestId;
+    try {
+      const p = { limit: 36, ...params };
+      const res = await api.get("/api/products", { params: p });
+      // only use response if it's the latest request
+      if (lastSearchRef.current !== requestId) return;
+      const data = res?.data;
+      const items = Array.isArray(data) ? data : data?.items || [];
+
+      // Normalize using makeUrl
+      const normalized = items.map((x) => {
+        const copy = { ...x };
+        if (Array.isArray(copy.images))
+          copy.images = copy.images.map((u) => makeUrl(u));
+        if (copy.image) copy.image = makeUrl(copy.image);
+        return copy;
+      });
+
+      setProducts(normalized);
+      setLocalFiltered(null); // reset local fallback when we have server results
     } catch (err) {
-      console.warn("Failed to load products", err);
-      alert("Failed to load products");
-      setProducts([]);
+      console.error("fetchProducts failed", err);
+      setServerError(
+        "Failed to load products (server search may be unavailable). Using local filter if possible."
+      );
+      // Fallback: try local filtering of existing products
+      if (params.search && params.search.trim()) {
+        const q = params.search.trim().toLowerCase();
+        setLocalFiltered(
+          (products || []).filter((p) => {
+            const name = (p.name || p.title || "").toString().toLowerCase();
+            const desc = (p.description || "").toString().toLowerCase();
+            const cat = (p.category || "").toString().toLowerCase();
+            return name.includes(q) || desc.includes(q) || cat.includes(q);
+          })
+        );
+      }
     } finally {
-      setLoading(false);
+      if (lastSearchRef.current === requestId) setLoading(false);
     }
   };
 
+  // initial load
   useEffect(() => {
-    load();
+    fetchProducts();
+    // realtime handlers
+    if (!socket) return;
 
-    const handle = (payload) => {
-      if (!payload || !payload.action) return;
-      const action = payload.action;
-      const product = payload.product;
-      if (!product) {
-        load();
-        return;
+    const onCreated = (product) => {
+      try {
+        if (!product) return;
+        const pid = product._id || product.id;
+        if (!pid) return;
+        setProducts((prev) => {
+          // if exists, update; otherwise prepend
+          if (prev.find((p) => String(p._id || p.id) === String(pid))) {
+            return prev.map((p) =>
+              String(p._id || p.id) === String(pid)
+                ? {
+                    ...product,
+                    image: product.image ? makeUrl(product.image) : product.image,
+                    images: Array.isArray(product.images)
+                      ? product.images.map(makeUrl)
+                      : product.images,
+                  }
+                : p
+            );
+          }
+          const normalized = { ...product };
+          if (normalized.image) normalized.image = makeUrl(normalized.image);
+          if (Array.isArray(normalized.images))
+            normalized.images = normalized.images.map(makeUrl);
+          return [normalized, ...prev].slice(0, 36);
+        });
+      } catch (e) {
+        console.warn("product:created handler error", e);
       }
-
-      setProducts((prev) => {
-        if (action === "added") {
-          if (prev.find((p) => p._id === product._id)) return prev;
-          return [product, ...prev];
-        }
-        if (action === "updated") {
-          return prev.map((p) => (p._id === product._id ? product : p));
-        }
-        if (action === "removed") {
-          return prev.filter((p) => p._id !== product._id);
-        }
-        return prev;
-      });
     };
 
-    socket.on("admin:product:changed", handle);
+    const onUpdated = (product) => {
+      try {
+        if (!product) return;
+        const pid = product._id || product.id;
+        setProducts((prev) =>
+          prev.map((p) =>
+            String(p._id || p.id) === String(pid)
+              ? {
+                  ...product,
+                  image: product.image ? makeUrl(product.image) : product.image,
+                  images: Array.isArray(product.images)
+                    ? product.images.map(makeUrl)
+                    : product.images,
+                }
+              : p
+          )
+        );
+      } catch (e) {
+        console.warn("product:updated handler error", e);
+      }
+    };
+
+    const onDeleted = (payload) => {
+      try {
+        const pid =
+          payload && (payload.id || payload._id)
+            ? payload.id || payload._id
+            : payload;
+        setProducts((prev) =>
+          prev.filter((p) => String(p._id || p.id) !== String(pid))
+        );
+      } catch (e) {
+        console.warn("product:deleted handler error", e);
+      }
+    };
+
+    socket.on("product:created", onCreated);
+    socket.on("product:updated", onUpdated);
+    socket.on("product:deleted", onDeleted);
 
     return () => {
-      socket.off("admin:product:changed", handle);
+      try {
+        socket.off("product:created", onCreated);
+        socket.off("product:updated", onUpdated);
+        socket.off("product:deleted", onDeleted);
+      } catch (e) {}
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const openAdd = () => {
-    setEditing(null);
-    setShowModal(true);
+  // helper to determine logged-in state
+  const isAuthenticated = () => {
+    const token =
+      localStorage.getItem("authToken") || localStorage.getItem("token");
+    return !!token;
   };
 
-  const openEdit = (p) => {
-    // ensure images shape is stable for the modal
-    const normalized = { ...p };
-    if (!Array.isArray(normalized.images) && normalized.image) {
-      normalized.images = [normalized.image];
-    } else if (!normalized.images) {
-      normalized.images = [];
-    }
-    setEditing(normalized);
-    setShowModal(true);
+  // Shop Now always redirects to login (per your earlier request)
+  const handleShopNow = () => {
+    navigate("/login");
   };
 
-  const onSaved = (p) => {
-    if (!p) {
-      load();
+  // SEARCH: submit will call server search and update products on the same page (kept for desktop)
+  const handleSearchSubmit = async (e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    const q = (query || "").trim();
+    if (!q) {
+      // empty search -> reload default listing
+      setLocalFiltered(null);
+      await fetchProducts();
       return;
     }
-    setProducts((prev) => {
-      const found = prev.find((x) => x._id === p._id);
-      if (found) return prev.map((x) => (x._id === p._id ? p : x));
-      return [p, ...prev];
-    });
+    // call server with search param (change param name if your API expects different key)
+    await fetchProducts({ search: q });
   };
 
-  const remove = async (p) => {
-    if (!window.confirm("Delete product?")) return;
-    try {
-      await api.delete(`/api/admin/products/${p._id}`);
-      setProducts((prev) => prev.filter((x) => x._id !== p._id));
-    } catch (err) {
-      console.error("Delete product error", err);
-      alert(err?.response?.data?.error || "Delete failed");
-    }
+  // IMPORTANT: Add to Cart now navigates to login page (unconditional)
+  const handleAddToCart = async (product) => {
+    // always redirect to login page when clicking Add to Cart on Home
+    navigate("/login");
   };
 
-  // helper to show label from slug
-  const labelFor = (slugOrLabel) => {
-    if (!slugOrLabel) return "—";
-    const found = CATEGORY_OPTIONS.find((c) => c.slug === slugOrLabel);
-    if (found) return found.label;
-    // If server still stores label strings, try to display them directly
-    const byLabel = CATEGORY_OPTIONS.find((c) => c.label === slugOrLabel);
-    if (byLabel) return byLabel.label;
-    return slugOrLabel;
-  };
+  // decide what to render: use server returned list unless localFiltered exists (fallback)
+  const displayedProducts = localFiltered != null ? localFiltered : products;
+
+  // Feature cards data
+  const features = [
+    {
+      icon: FaShieldAlt,
+      title: "Certified Quality",
+      description: "ISO certified with NSF/ANSI standards compliance",
+    },
+    {
+      icon: FaTint,
+      title: "Pure Water",
+      description: "Removes 99.9% of impurities including bacteria and viruses",
+    },
+    {
+      icon: FaBolt,
+      title: "Energy Efficient",
+      description: "Low power consumption with automatic shut-off",
+    },
+    {
+      icon: FaAward,
+      title: "5-Year Warranty",
+      description: "Comprehensive warranty with free installation",
+    },
+  ];
 
   return (
-    <AdminLayout>
-      <div className="card p-3">
-        <div className="d-flex justify-content-between align-items-center mb-3">
-          <div>
-            <h5 className="mb-0">Products</h5>
-            <small className="text-muted">
-              Add, edit and remove store products. Changes are propagated live.
-            </small>
+    <>
+      <style>{`
+        /* Mobile-first styles */
+        :root {
+          --container-pad: 14px;
+          --card-radius: 12px;
+        }
+
+        /* reduce container padding */
+        .container {
+          padding-left: var(--container-pad);
+          padding-right: var(--container-pad);
+        }
+
+        /* navbar */
+        .navbar {
+          padding-top: 10px;
+          padding-bottom: 10px;
+        }
+        .navbar-brand { font-size: 1.2rem; }
+        .nav-compact-btn {
+          padding: 6px 12px;
+          font-size: 0.9rem;
+        }
+
+        /* hero */
+        .hero {
+          height: 48vh;
+          min-height: 260px;
+        }
+        .hero .display-4 {
+          font-size: 1.6rem;
+          line-height: 1.05;
+        }
+        .hero .lead { font-size: 0.95rem; }
+
+        /* feature card (stack on mobile) */
+        .feature-card {
+          border-radius: var(--card-radius);
+          background: white;
+          box-shadow: 0 6px 20px rgba(21,36,84,0.05);
+          padding: 18px;
+          min-height: 140px;
+          text-align: center;
+        }
+        .feature-icon {
+          width: 56px;
+          height: 56px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          border-radius: 10px;
+          background: #1471ff;
+          color: white;
+          margin-bottom: 8px;
+          font-size: 1.1rem;
+        }
+
+        /* product image & card */
+        .product-image {
+          object-fit: cover;
+          height: 160px;
+          width: 100%;
+          border-top-left-radius: var(--card-radius);
+          border-top-right-radius: var(--card-radius);
+        }
+        .card {
+          border-radius: var(--card-radius);
+        }
+        .card .card-body { padding: 14px; }
+
+        /* product buttons full width on mobile */
+        .product-btn {
+          width: 100%;
+          padding: 10px 14px;
+          font-size: 0.95rem;
+        }
+
+        /* smaller text */
+        h6 { font-size: 0.98rem; }
+
+        /* layout spacing */
+        .section-compact { padding-top: 28px; padding-bottom: 28px; }
+
+        /* Hide desktop search on very small screens */
+        @media (max-width: 767.98px) {
+          .search-form-desktop { display: none !important; }
+          .hero { height: 52vh; min-height: 280px; }
+          .feature-card { text-align: left; display: flex; gap: 12px; align-items: center; }
+          .feature-icon { margin-bottom: 0; }
+          .feature-card h5 { margin: 0; font-size: 1rem; }
+          .feature-card p { margin: 0; font-size: 0.85rem; color: #6b7280; }
+          /* product card stacking: single column */
+          .col-12.col-md-6.col-lg-4 { flex: 0 0 100%; max-width: 100%; }
+          .product-image { height: 140px; }
+          .hero .display-4 { font-size: 1.4rem; }
+          .product-btn { width: 100%; }
+        }
+
+        /* tablet+ */
+        @media (min-width: 768px) {
+          .feature-card { text-align: center; display: block; padding: 22px; }
+          .product-image { height: 200px; }
+        }
+
+        /* desktop: keep default visuals */
+        @media (min-width: 992px) {
+          .hero { height: 60vh; min-height: 360px; }
+          .hero .display-4 { font-size: 2.5rem; }
+          .col-12.col-md-6.col-lg-4 { flex: 0 0 33.3333%; max-width: 33.3333%; }
+          .product-image { height: 220px; }
+        }
+      `}</style>
+
+      <div
+        className="min-vh-100"
+        style={{ background: "#f8fcff", color: "#222" }}
+      >
+        {/* Navbar */}
+        <nav className="navbar navbar-expand-lg navbar-light bg-white shadow-sm sticky-top">
+          <div className="container d-flex align-items-center justify-content-between">
+            <Link
+              className="navbar-brand fw-bold text-primary"
+              to="/"
+              style={{ display: "flex", alignItems: "center", gap: 8 }}
+            >
+              <span style={{ fontSize: 20 }}>💧</span>
+              <span style={{ letterSpacing: 0.2 }}>Rich Drop</span>
+            </Link>
+
+            {/* desktop search (kept for larger screens) */}
+            <form
+              className="d-flex mx-auto w-50 search-form-desktop"
+              onSubmit={handleSearchSubmit}
+              role="search"
+              aria-label="Site search"
+              style={{ maxWidth: 640 }}
+            >
+              <input
+                className="form-control rounded-pill px-3"
+                type="search"
+                placeholder="Search premium water products..."
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                aria-label="Search products"
+              />
+              <button
+                className="btn btn-primary ms-2 rounded-pill px-4"
+                type="submit"
+                aria-label="Search"
+              >
+                Search
+              </button>
+            </form>
+
+            <div className="d-flex align-items-center" style={{ gap: 8 }}>
+              <Link
+                to="/login"
+                className="btn btn-outline-primary nav-compact-btn rounded-pill"
+              >
+                Login
+              </Link>
+              <Link
+                to="/register"
+                className="btn btn-primary nav-compact-btn rounded-pill"
+              >
+                Signup
+              </Link>
+            </div>
           </div>
-          <div>
-            <button className="btn btn-sm btn-primary me-2" onClick={openAdd}>
-              Add product
-            </button>
-            <button className="btn btn-sm btn-outline-secondary" onClick={load}>
-              Refresh
-            </button>
+        </nav>
+
+        {/* Hero */}
+        <div
+          className="hero d-flex align-items-center justify-content-center text-center"
+          style={{
+            background:
+              "linear-gradient(rgba(4,20,40,0.55), rgba(4,20,40,0.55)), url('https://images.unsplash.com/photo-1507525428034-b723cf961d3e') center/cover no-repeat",
+            color: "white",
+            textShadow: "2px 2px 8px rgba(0,0,0,0.6)",
+          }}
+        >
+          <div style={{ width: "100%", padding: "18px", maxWidth: 980 }}>
+            <motion.h1
+              initial={{ opacity: 0, y: -20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.9 }}
+              className="fw-bold display-4"
+            >
+              Premium Hydration, Redefined.
+            </motion.h1>
+            <motion.p
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ delay: 0.3 }}
+              className="lead mt-2"
+            >
+              Curated purifiers, parts and accessories — real-time offers &
+              stock.
+            </motion.p>
+
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ delay: 0.7 }}
+              style={{ marginTop: 18 }}
+            >
+              <button
+                type="button"
+                className="btn btn-outline-light rounded-pill"
+                style={{ padding: "10px 20px", width: "auto", minWidth: 160 }}
+                onClick={handleShopNow}
+              >
+                Shop Now
+              </button>
+            </motion.div>
           </div>
         </div>
 
-        {loading ? (
-          <div className="text-center py-4">
-            <div className="spinner-border text-primary" role="status" />
+        {/* Features */}
+        <section className="container section-compact">
+          <div className="text-center mb-4">
+            <h2 className="fw-bold mb-2 text-primary">Why Choose Rich Drop?</h2>
+            <p className="text-muted small">
+              Advanced technology meets superior quality for the healthiest
+              water purification
+            </p>
           </div>
-        ) : products.length === 0 ? (
-          <div className="text-center text-muted py-4">No products</div>
-        ) : (
-          <div className="table-responsive">
-            <table className="table table-hover align-middle">
-              <thead className="table-light">
-                <tr>
-                  <th style={{ minWidth: 240 }}>Title</th>
-                  <th style={{ width: 110 }}>Price</th>
-                  <th style={{ width: 90 }}>Stock</th>
-                  <th style={{ minWidth: 140 }}>Images</th>
-                  <th style={{ width: 220 }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {products.map((p) => {
-                  // normalize displayed images
-                  const imgs = Array.isArray(p.images)
-                    ? p.images
-                    : p.image
-                    ? [p.image]
-                    : [];
-                  return (
-                    <tr key={p._id}>
-                      <td>
-                        <div className="fw-semibold">{p.name}</div>
-                        <div className="text-muted small">
-                          {labelFor(p.category)}
-                        </div>
-                      </td>
-                      <td>₹ {p.price}</td>
-                      <td>{p.stock}</td>
-                      <td>
-                        <div className="d-flex gap-2">
-                          {imgs.slice(0, 3).map((u, i) => (
-                            <img
-                              key={`${p._id}-${i}`}
-                              src={makeUrl(u)}
-                              alt=""
-                              className="rounded"
-                              style={{
-                                width: 56,
-                                height: 40,
-                                objectFit: "cover",
-                                border: "1px solid #eee",
-                              }}
-                              onError={(e) => {
-                                e.currentTarget.onerror = null;
-                                e.currentTarget.src = "/placeholder.png";
-                              }}
-                            />
-                          ))}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="d-flex gap-2">
-                          <button
-                            className="btn btn-sm btn-outline-primary"
-                            onClick={() => openEdit(p)}
-                          >
-                            Edit
-                          </button>
-                          <button
-                            className="btn btn-sm btn-outline-danger"
-                            onClick={() => remove(p)}
-                          >
-                            Delete
-                          </button>
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            onClick={() => {
-                              const dup = {
-                                ...p,
-                                _id: undefined,
-                                name: `${p.name} (copy)`,
-                                // keep images/ image as-is for editing
-                                images: Array.isArray(p.images)
-                                  ? p.images.slice()
-                                  : p.image
-                                  ? [p.image]
-                                  : [],
-                              };
-                              setEditing(dup);
-                              setShowModal(true);
-                            }}
-                          >
-                            Duplicate
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
 
-      <ProductFormModal
-        show={showModal}
-        onClose={() => setShowModal(false)}
-        product={editing}
-        onSaved={onSaved}
-      />
-    </AdminLayout>
+          <div className="row g-3">
+            {features.map((f, i) => {
+              const Icon = f.icon;
+              return (
+                <div key={i} className="col-12 col-md-6 col-lg-3">
+                  <div className="feature-card">
+                    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                      <div className="feature-icon">
+                        <Icon />
+                      </div>
+                      <div>
+                        <h5 className="fw-semibold mb-1">{f.title}</h5>
+                        <p className="text-muted small mb-0">{f.description}</p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Featured / Products */}
+        <section className="container section-compact">
+          <div className="mb-3 text-center text-md-start">
+            <h2 className="fw-bold mb-1">Featured Products</h2>
+            <p className="text-muted small">Live product list (updates in real time)</p>
+          </div>
+
+          {serverError && (
+            <div className="alert alert-warning">{serverError}</div>
+          )}
+
+          <div className="row g-3">
+            {loading ? (
+              <div className="col-12 text-center py-5 text-muted">Loading products...</div>
+            ) : displayedProducts && displayedProducts.length ? (
+              displayedProducts.slice(0, 36).map((p) => (
+                <div key={p._id || p.id} className="col-12 col-md-6 col-lg-4">
+                  <div className="card border-0 shadow-sm h-100" style={{ borderRadius: "12px", overflow: "hidden" }}>
+                    <img
+                      src={makeUrl(p.image || (p.images && p.images[0]) || "/placeholder.png")}
+                      alt={p.name}
+                      className="product-image"
+                      onError={(e) => {
+                        e.currentTarget.onerror = null;
+                        e.currentTarget.src = "/placeholder.png";
+                      }}
+                    />
+                    <div className="card-body d-flex flex-column">
+                      <div style={{ minHeight: 54 }}>
+                        <h6 className="fw-bold text-dark">{p.name}</h6>
+                        <div className="small text-muted">{p.category || ""}</div>
+                      </div>
+
+                      <div className="mt-auto" style={{ marginTop: 12 }}>
+                        <div className="text-primary fs-5 fw-bold">₹ {p.price || p.mrp || 0}</div>
+                        <div style={{ marginTop: 10 }}>
+                          <button className="btn btn-primary product-btn" onClick={() => handleAddToCart(p)}>Add to Cart</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="col-12 text-center py-5 text-muted">No products found.</div>
+            )}
+          </div>
+        </section>
+
+        {/* CTA */}
+        <section className="py-4" style={{ background: "linear-gradient(180deg,#e6f7ff,transparent)" }}>
+          <div className="container text-center py-4">
+            <h3 className="fw-bold mb-2">Build Your Custom RO System</h3>
+            <p className="text-muted mb-3">Design the perfect water purification system tailored to your needs.</p>
+            <button className="btn btn-primary rounded-pill" style={{ padding: "10px 18px" }} onClick={() => { if (!isAuthenticated()) navigate("/login"); else navigate("/builder"); }}>
+              Start Building Now <FaArrowRight className="ms-2" />
+            </button>
+          </div>
+        </section>
+
+        {/* Footer */}
+        <footer className="text-center py-4" style={{ background: "#0a1a2f", color: "#fff" }}>
+          <div className="container">
+            <h4 className="fw-bold">💧 Rich Drop</h4>
+            <p className="small text-light">Premium Hydration for Modern Life</p>
+            <div className="d-flex justify-content-center gap-3 mb-3">
+              <Link to="/about" className="text-info">About Us</Link>
+              <Link to="/contact" className="text-info">Contact</Link>
+              <Link to="/privacy" className="text-info">Privacy Policy</Link>
+            </div>
+            <hr className="border-light" />
+            <small className="text-light">© {new Date().getFullYear()} Rich Drop. All Rights Reserved.</small>
+          </div>
+        </footer>
+      </div>
+    </>
   );
 }
