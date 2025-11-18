@@ -8,13 +8,13 @@ import AdminLayout from "./AdminLayout";
 /**
  * AdminProducts (Bootstrap-styled, realtime)
  *
- * Uses shared makeUrl() from client/src/utils/makeUrl.js so image URL resolution
- * is consistent between admin and storefront. Server should store images as:
+ * Uses shared makeUrl() so image URL resolution is consistent between admin and storefront.
+ * Server can store images as:
  *  - absolute URLs (https://...), or
  *  - "/uploads/filename.jpg" or "uploads/filename.jpg", or
  *  - bare filename "filename.jpg"
  *
- * makeUrl() will normalize all those to a usable browser URL.
+ * makeUrl() normalizes all those to usable browser URLs.
  */
 
 const CATEGORY_OPTIONS = [
@@ -29,9 +29,24 @@ const CATEGORY_OPTIONS = [
   { slug: "builder-step-3", label: "RO Builder — Step 3" },
 ];
 
+/* ---------- helpers ---------- */
+function ensureArrayImages(product) {
+  // return a shallow copy with normalized images array + image string
+  const p = { ...product };
+  if (Array.isArray(p.images)) {
+    p.images = p.images.slice();
+    p.image = p.image || p.images[0] || "";
+  } else if (p.image && typeof p.image === "string") {
+    p.images = [p.image];
+  } else {
+    p.images = [];
+    p.image = "";
+  }
+  return p;
+}
+
 /* ---------- ProductFormModal (full form) ---------- */
 function ProductFormModal({ show, onClose, product, onSaved }) {
-  // category default is slug (not label)
   const initial = {
     name: "",
     description: "",
@@ -41,12 +56,10 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
   };
 
   const [form, setForm] = useState(initial);
-  // store original server strings (e.g. "/uploads/..." or "filename.jpg")
-  const [existingImages, setExistingImages] = useState([]);
+  const [existingImages, setExistingImages] = useState([]); // raw server strings
   const [newFiles, setNewFiles] = useState([]);
   const [saving, setSaving] = useState(false);
 
-  // reset when product changes
   useEffect(() => {
     if (!product) {
       setForm(initial);
@@ -60,11 +73,9 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
         category: product.category || CATEGORY_OPTIONS[0].slug,
       });
 
-      // normalize server-sent images to an array of strings
+      // product may have images[] or image string; store original strings (will be previewed with makeUrl)
       let imgs = [];
       if (Array.isArray(product.images)) imgs = product.images.slice();
-      else if (product.images && typeof product.images === "string")
-        imgs = [product.images];
       else if (product.image && typeof product.image === "string")
         imgs = [product.image];
       setExistingImages(imgs);
@@ -86,7 +97,6 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
   const submit = async (e) => {
     e.preventDefault();
     setSaving(true);
-
     try {
       const fd = new FormData();
       fd.append("name", form.name);
@@ -104,9 +114,8 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
         );
         if (toRemove.length) fd.append("removeImages", toRemove.join(","));
       } else if (product && product.image && !Array.isArray(product.images)) {
-        // if server stored primary image as product.image string
         if (!existingImages.includes(product.image)) {
-          // removed primary image: notify server by removeImages with basename
+          // removed primary image: notify server by removeImages with basename or original path
           fd.append("removeImages", product.image);
         }
       }
@@ -153,15 +162,8 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
       >
         <div className="modal-content shadow-sm">
           <div className="modal-header">
-            <h5 className="modal-title">
-              {product ? "Edit product" : "Add product"}
-            </h5>
-            <button
-              type="button"
-              className="btn-close"
-              aria-label="Close"
-              onClick={onClose}
-            />
+            <h5 className="modal-title">{product ? "Edit product" : "Add product"}</h5>
+            <button type="button" className="btn-close" aria-label="Close" onClick={onClose} />
           </div>
 
           <form onSubmit={submit}>
@@ -173,9 +175,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                   className="form-control"
                   required
                   value={form.name}
-                  onChange={(e) =>
-                    setForm((s) => ({ ...s, name: e.target.value }))
-                  }
+                  onChange={(e) => setForm((s) => ({ ...s, name: e.target.value }))}
                   aria-label="Product name"
                 />
               </div>
@@ -187,9 +187,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                   className="form-control"
                   rows={3}
                   value={form.description}
-                  onChange={(e) =>
-                    setForm((s) => ({ ...s, description: e.target.value }))
-                  }
+                  onChange={(e) => setForm((s) => ({ ...s, description: e.target.value }))}
                   aria-label="Product description"
                 />
               </div>
@@ -204,9 +202,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                     min="0"
                     required
                     value={form.price}
-                    onChange={(e) =>
-                      setForm((s) => ({ ...s, price: e.target.value }))
-                    }
+                    onChange={(e) => setForm((s) => ({ ...s, price: e.target.value }))}
                     aria-label="Price"
                   />
                 </div>
@@ -218,9 +214,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                     type="number"
                     min="0"
                     value={form.stock}
-                    onChange={(e) =>
-                      setForm((s) => ({ ...s, stock: e.target.value }))
-                    }
+                    onChange={(e) => setForm((s) => ({ ...s, stock: e.target.value }))}
                     aria-label="Stock"
                   />
                 </div>
@@ -230,9 +224,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                   <select
                     className="form-select"
                     value={form.category}
-                    onChange={(e) =>
-                      setForm((s) => ({ ...s, category: e.target.value }))
-                    }
+                    onChange={(e) => setForm((s) => ({ ...s, category: e.target.value }))}
                     aria-label="Category"
                   >
                     {CATEGORY_OPTIONS.map((c) => (
@@ -248,31 +240,21 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
               <div className="mb-3">
                 <label className="form-label small">Existing images</label>
                 <div className="d-flex flex-wrap gap-2">
-                  {existingImages.length === 0 && (
-                    <div className="text-muted small">No existing images</div>
-                  )}
+                  {existingImages.length === 0 && <div className="text-muted small">No existing images</div>}
                   {existingImages.map((u) => (
                     <div key={u} className="card p-1" style={{ width: 120 }}>
                       <img
                         src={makeUrl(u)}
                         alt=""
                         className="img-fluid rounded"
-                        style={{
-                          height: 80,
-                          objectFit: "cover",
-                          width: "100%",
-                        }}
+                        style={{ height: 80, objectFit: "cover", width: "100%" }}
                         onError={(e) => {
                           e.currentTarget.onerror = null;
                           e.currentTarget.src = "/placeholder.png";
                         }}
                       />
                       <div className="mt-2 d-flex justify-content-between">
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-danger"
-                          onClick={() => removeExisting(u)}
-                        >
+                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => removeExisting(u)}>
                           Remove
                         </button>
                       </div>
@@ -284,29 +266,13 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
               {/* Upload new images */}
               <div className="mb-1">
                 <label className="form-label small">Upload images (new)</label>
-                <input
-                  className="form-control"
-                  type="file"
-                  multiple
-                  accept="image/*"
-                  onChange={handleFiles}
-                  aria-label="Upload images"
-                />
-                <div className="mt-2 small text-muted">
-                  {newFiles.length > 0
-                    ? newFiles.map((f) => f.name).join(", ")
-                    : "No files selected"}
-                </div>
+                <input className="form-control" type="file" multiple accept="image/*" onChange={handleFiles} aria-label="Upload images" />
+                <div className="mt-2 small text-muted">{newFiles.length > 0 ? newFiles.map((f) => f.name).join(", ") : "No files selected"}</div>
               </div>
             </div>
 
             <div className="modal-footer">
-              <button
-                type="button"
-                className="btn btn-outline-secondary"
-                onClick={onClose}
-                disabled={saving}
-              >
+              <button type="button" className="btn btn-outline-secondary" onClick={onClose} disabled={saving}>
                 Cancel
               </button>
               <button className="btn btn-primary" disabled={saving}>
@@ -330,12 +296,17 @@ export default function AdminProducts() {
   const productsRef = useRef([]);
   productsRef.current = products;
 
+  const normalizeList = (list) => {
+    if (!Array.isArray(list)) return [];
+    return list.map((p) => ensureArrayImages(p));
+  };
+
   const load = async () => {
     setLoading(true);
     try {
       const res = await api.get("/api/admin/products");
       const list = Array.isArray(res.data) ? res.data : [];
-      setProducts(list);
+      setProducts(normalizeList(list));
     } catch (err) {
       console.warn("Failed to load products", err);
       alert("Failed to load products");
@@ -349,33 +320,43 @@ export default function AdminProducts() {
     load();
 
     const handle = (payload) => {
-      if (!payload || !payload.action) return;
-      const action = payload.action;
-      const product = payload.product;
-      if (!product) {
-        load();
-        return;
-      }
+      try {
+        if (!payload || !payload.action) return;
+        const action = payload.action;
+        const product = payload.product;
+        if (!product) {
+          load();
+          return;
+        }
 
-      setProducts((prev) => {
-        if (action === "added") {
-          if (prev.find((p) => p._id === product._id)) return prev;
-          return [product, ...prev];
-        }
-        if (action === "updated") {
-          return prev.map((p) => (p._id === product._id ? product : p));
-        }
-        if (action === "removed") {
-          return prev.filter((p) => p._id !== product._id);
-        }
-        return prev;
-      });
+        setProducts((prev) => {
+          if (action === "added") {
+            if (prev.find((p) => p._id === product._id)) return prev;
+            return [ensureArrayImages(product), ...prev];
+          }
+          if (action === "updated") {
+            return prev.map((p) => (p._id === product._id ? ensureArrayImages(product) : p));
+          }
+          if (action === "removed") {
+            return prev.filter((p) => p._id !== product._id);
+          }
+          return prev;
+        });
+      } catch (e) {
+        console.warn("Realtime product change handler error", e);
+      }
     };
 
-    socket.on("admin:product:changed", handle);
+    if (socket && typeof socket.on === "function") {
+      socket.on("admin:product:changed", handle);
+    }
 
     return () => {
-      socket.off("admin:product:changed", handle);
+      try {
+        if (socket && typeof socket.off === "function") {
+          socket.off("admin:product:changed", handle);
+        }
+      } catch (e) {}
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -386,13 +367,7 @@ export default function AdminProducts() {
   };
 
   const openEdit = (p) => {
-    // ensure images shape is stable for the modal
-    const normalized = { ...p };
-    if (!Array.isArray(normalized.images) && normalized.image) {
-      normalized.images = [normalized.image];
-    } else if (!normalized.images) {
-      normalized.images = [];
-    }
+    const normalized = ensureArrayImages(JSON.parse(JSON.stringify(p)));
     setEditing(normalized);
     setShowModal(true);
   };
@@ -404,8 +379,8 @@ export default function AdminProducts() {
     }
     setProducts((prev) => {
       const found = prev.find((x) => x._id === p._id);
-      if (found) return prev.map((x) => (x._id === p._id ? p : x));
-      return [p, ...prev];
+      if (found) return prev.map((x) => (x._id === p._id ? ensureArrayImages(p) : x));
+      return [ensureArrayImages(p), ...prev];
     });
   };
 
@@ -420,12 +395,19 @@ export default function AdminProducts() {
     }
   };
 
+  const duplicateProduct = (p) => {
+    const dup = ensureArrayImages(JSON.parse(JSON.stringify(p)));
+    dup._id = undefined;
+    dup.name = `${dup.name} (copy)`;
+    setEditing(dup);
+    setShowModal(true);
+  };
+
   // helper to show label from slug
   const labelFor = (slugOrLabel) => {
     if (!slugOrLabel) return "—";
     const found = CATEGORY_OPTIONS.find((c) => c.slug === slugOrLabel);
     if (found) return found.label;
-    // If server still stores label strings, try to display them directly
     const byLabel = CATEGORY_OPTIONS.find((c) => c.label === slugOrLabel);
     if (byLabel) return byLabel.label;
     return slugOrLabel;
@@ -437,9 +419,7 @@ export default function AdminProducts() {
         <div className="d-flex justify-content-between align-items-center mb-3">
           <div>
             <h5 className="mb-0">Products</h5>
-            <small className="text-muted">
-              Add, edit and remove store products. Changes are propagated live.
-            </small>
+            <small className="text-muted">Add, edit and remove store products. Changes are propagated live.</small>
           </div>
           <div>
             <button className="btn btn-sm btn-primary me-2" onClick={openAdd}>
@@ -471,19 +451,12 @@ export default function AdminProducts() {
               </thead>
               <tbody>
                 {products.map((p) => {
-                  // normalize displayed images
-                  const imgs = Array.isArray(p.images)
-                    ? p.images
-                    : p.image
-                    ? [p.image]
-                    : [];
+                  const imgs = Array.isArray(p.images) ? p.images : p.image ? [p.image] : [];
                   return (
                     <tr key={p._id}>
                       <td>
                         <div className="fw-semibold">{p.name}</div>
-                        <div className="text-muted small">
-                          {labelFor(p.category)}
-                        </div>
+                        <div className="text-muted small">{labelFor(p.category)}</div>
                       </td>
                       <td>₹ {p.price}</td>
                       <td>{p.stock}</td>
@@ -493,14 +466,9 @@ export default function AdminProducts() {
                             <img
                               key={`${p._id}-${i}`}
                               src={makeUrl(u)}
-                              alt=""
+                              alt={p.name || `product-${i}`}
                               className="rounded"
-                              style={{
-                                width: 56,
-                                height: 40,
-                                objectFit: "cover",
-                                border: "1px solid #eee",
-                              }}
+                              style={{ width: 56, height: 40, objectFit: "cover", border: "1px solid #eee" }}
                               onError={(e) => {
                                 e.currentTarget.onerror = null;
                                 e.currentTarget.src = "/placeholder.png";
@@ -511,38 +479,9 @@ export default function AdminProducts() {
                       </td>
                       <td>
                         <div className="d-flex gap-2">
-                          <button
-                            className="btn btn-sm btn-outline-primary"
-                            onClick={() => openEdit(p)}
-                          >
-                            Edit
-                          </button>
-                          <button
-                            className="btn btn-sm btn-outline-danger"
-                            onClick={() => remove(p)}
-                          >
-                            Delete
-                          </button>
-                          <button
-                            className="btn btn-sm btn-outline-secondary"
-                            onClick={() => {
-                              const dup = {
-                                ...p,
-                                _id: undefined,
-                                name: `${p.name} (copy)`,
-                                // keep images/ image as-is for editing
-                                images: Array.isArray(p.images)
-                                  ? p.images.slice()
-                                  : p.image
-                                  ? [p.image]
-                                  : [],
-                              };
-                              setEditing(dup);
-                              setShowModal(true);
-                            }}
-                          >
-                            Duplicate
-                          </button>
+                          <button className="btn btn-sm btn-outline-primary" onClick={() => openEdit(p)}>Edit</button>
+                          <button className="btn btn-sm btn-outline-danger" onClick={() => remove(p)}>Delete</button>
+                          <button className="btn btn-sm btn-outline-secondary" onClick={() => duplicateProduct(p)}>Duplicate</button>
                         </div>
                       </td>
                     </tr>
@@ -554,12 +493,7 @@ export default function AdminProducts() {
         )}
       </div>
 
-      <ProductFormModal
-        show={showModal}
-        onClose={() => setShowModal(false)}
-        product={editing}
-        onSaved={onSaved}
-      />
+      <ProductFormModal show={showModal} onClose={() => setShowModal(false)} product={editing} onSaved={onSaved} />
     </AdminLayout>
   );
 }
