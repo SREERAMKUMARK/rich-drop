@@ -14,15 +14,8 @@ import api from "./api";
 import { useCart } from "./CartContext";
 import socket, { ensureConnected } from "./socket";
 
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3001";
-
-/** normalize image urls */
-function getImageUrl(u) {
-  if (!u) return "/placeholder.png";
-  if (/^https?:\/\//i.test(u)) return u;
-  if (u.startsWith("/")) return `${API_BASE.replace(/\/$/, "")}${u}`;
-  return `${API_BASE.replace(/\/$/, "")}/${u.replace(/^\/+/, "")}`;
-}
+// Use the shared helper so URLs behave the same everywhere
+import makeUrl from "./utils/makeUrl";
 
 export default function HomePage() {
   const navigate = useNavigate();
@@ -63,13 +56,16 @@ export default function HomePage() {
       if (lastSearchRef.current !== requestId) return;
       const data = res?.data;
       const items = Array.isArray(data) ? data : data?.items || [];
+
+      // Normalize using makeUrl
       const normalized = items.map((x) => {
         const copy = { ...x };
         if (Array.isArray(copy.images))
-          copy.images = copy.images.map(getImageUrl);
-        if (copy.image) copy.image = getImageUrl(copy.image);
+          copy.images = copy.images.map((u) => makeUrl(u));
+        if (copy.image) copy.image = makeUrl(copy.image);
         return copy;
       });
+
       setProducts(normalized);
       setLocalFiltered(null); // reset local fallback when we have server results
     } catch (err) {
@@ -112,21 +108,18 @@ export default function HomePage() {
               String(p._id || p.id) === String(pid)
                 ? {
                     ...product,
-                    image: product.image
-                      ? getImageUrl(product.image)
-                      : product.image,
+                    image: product.image ? makeUrl(product.image) : product.image,
                     images: Array.isArray(product.images)
-                      ? product.images.map(getImageUrl)
+                      ? product.images.map(makeUrl)
                       : product.images,
                   }
                 : p
             );
           }
           const normalized = { ...product };
-          if (normalized.image)
-            normalized.image = getImageUrl(normalized.image);
+          if (normalized.image) normalized.image = makeUrl(normalized.image);
           if (Array.isArray(normalized.images))
-            normalized.images = normalized.images.map(getImageUrl);
+            normalized.images = normalized.images.map(makeUrl);
           return [normalized, ...prev].slice(0, 36);
         });
       } catch (e) {
@@ -143,11 +136,9 @@ export default function HomePage() {
             String(p._id || p.id) === String(pid)
               ? {
                   ...product,
-                  image: product.image
-                    ? getImageUrl(product.image)
-                    : product.image,
+                  image: product.image ? makeUrl(product.image) : product.image,
                   images: Array.isArray(product.images)
-                    ? product.images.map(getImageUrl)
+                    ? product.images.map(makeUrl)
                     : product.images,
                 }
               : p
@@ -525,11 +516,7 @@ export default function HomePage() {
                     style={{ borderRadius: "12px", overflow: "hidden" }}
                   >
                     <img
-                      src={
-                        p.image ||
-                        (p.images && p.images[0]) ||
-                        "/placeholder.png"
-                      }
+                      src={makeUrl(p.image || (p.images && p.images[0]) || "/placeholder.png")}
                       alt={p.name}
                       className="product-image"
                       onError={(e) => {
