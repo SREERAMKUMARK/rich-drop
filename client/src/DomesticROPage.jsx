@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { FaStar } from "react-icons/fa";
 import { Link, useNavigate } from "react-router-dom";
 import api from "./api"; // central axios instance (must exist at client/src/api.js)
+import makeUrl from "./utils/makeUrl";
 
 /**
  * Domestic RO page
@@ -15,33 +16,6 @@ import api from "./api"; // central axios instance (must exist at client/src/api
 
 /* target slug for this category */
 const CATEGORY_SLUG = "domestic-ro";
-
-/* helper: make absolute image URL from server-stored path */
-function makeImageUrl(u) {
-  if (!u) return "/placeholder.png";
-
-  // already data or absolute URL
-  if (/^data:/i.test(u) || /^https?:\/\//i.test(u)) return u;
-
-  // strip leading slashes
-  const cleaned = u.replace(/^\/+/, "");
-
-  // if it already starts with "uploads/", assume server uploads base
-  // api.defaults.baseURL is used for other endpoints — for images we build absolute using api.defaults.baseURL if present
-  const base = (api && api.defaults && api.defaults.baseURL) ? api.defaults.baseURL.replace(/\/$/, "") : "";
-
-  if (cleaned.startsWith("uploads/")) {
-    // if VITE_UPLOADS_BASE set in environment and client/api uses it, fine — else prefix base + /uploads
-    if (process.env.VITE_UPLOADS_BASE) {
-      return `${process.env.VITE_UPLOADS_BASE.replace(/\/$/, "")}/${cleaned.replace(/^uploads\//, "")}`;
-    }
-    return `${base}/${cleaned}`;
-  }
-
-  // generic relative path -> prefix base
-  if (base) return `${base}/${cleaned}`;
-  return `/${cleaned}`;
-}
 
 /* helper slugify a text so we can compare labels -> slugs */
 function slugify(txt = "") {
@@ -122,9 +96,9 @@ export default function DomesticROPage() {
         }
         if (!Array.isArray(product.images)) product.images = [];
 
-        // convert to absolute URLs
-        product.images = product.images.map(makeImageUrl);
-        product.image = product.image ? makeImageUrl(product.image) : product.images[0] || "/placeholder.png";
+        // convert to absolute URLs using shared makeUrl
+        product.images = product.images.map((u) => makeUrl(u));
+        product.image = product.image ? makeUrl(product.image) : product.images[0] || "/placeholder.png";
 
         product.price = typeof product.price !== "undefined" ? product.price : product.mrp ?? 0;
         product.stock = typeof product.stock !== "undefined" ? product.stock : 0;
