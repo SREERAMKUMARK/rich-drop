@@ -12,27 +12,7 @@ import {
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useCart } from "./CartContext";
 import api from "./api"; // use central axios instance (make sure client/src/api.js exists)
-
-const API_BASE = (api && api.defaults && api.defaults.baseURL) || import.meta.env.VITE_API_BASE || "http://localhost:3001";
-
-/** normalize image paths coming from server */
-function makeUrl(u) {
-  if (!u) return "/placeholder.png";
-  if (/^data:/i.test(u)) return u;
-  if (/^https?:\/\//i.test(u)) return u;
-
-  // ensure single leading slash for server-rooted paths
-  let cleaned = String(u || "");
-  cleaned = cleaned.replace(/^\/+/, "/");
-
-  // If api.defaults.baseURL exists, use it; else fallback to API_BASE constant
-  const base = (api && api.defaults && api.defaults.baseURL) ? api.defaults.baseURL.replace(/\/$/, "") : API_BASE.replace(/\/$/, "");
-  // if cleaned already starts with "/uploads" or any path, prefix with base
-  if (cleaned.startsWith("/")) {
-    return `${base}${cleaned}`;
-  }
-  return `${base}/${cleaned}`;
-}
+import makeUrl from "./utils/makeUrl";
 
 export default function ProductDetailsPage() {
   const { id } = useParams();
@@ -73,7 +53,7 @@ export default function ProductDetailsPage() {
         if (!Array.isArray(copy.images) && copy.image) copy.images = [copy.image];
         if (!Array.isArray(copy.images)) copy.images = [];
 
-        // normalize images
+        // normalize images using shared utils/makeUrl
         copy.images = copy.images.map(makeUrl);
         copy.image = copy.image ? makeUrl(copy.image) : copy.images[0] || "/placeholder.png";
 
@@ -96,7 +76,6 @@ export default function ProductDetailsPage() {
           }
         } catch (e) {
           // not fatal — try next
-          // console.debug("products/id/:id failed", e);
         }
 
         // Attempt 2: REST-style GET /api/products/:id
@@ -114,7 +93,6 @@ export default function ProductDetailsPage() {
           }
         } catch (e) {
           // continue
-          // console.debug("GET /api/products/:id failed", e);
         }
 
         // Attempt 3: query style /api/products?id=...
@@ -146,7 +124,6 @@ export default function ProductDetailsPage() {
           }
         } catch (e) {
           // continue
-          // console.debug("/api/products?id= failed", e);
         }
 
         // Attempt 4: fetch all products and scan by _id or id (fallback)
@@ -164,7 +141,7 @@ export default function ProductDetailsPage() {
             return;
           }
         } catch (e) {
-          // console.warn("fetch all products fallback failed", e);
+          // fallback failed
         }
 
         // not found
