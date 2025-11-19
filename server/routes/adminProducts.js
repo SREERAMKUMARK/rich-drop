@@ -140,6 +140,63 @@ function productImagePathFilename(filename) {
   return `/uploads/products/${path.basename(filename)}`;
 }
 
+/**
+ * normalizeImage
+ * - if value is already '/uploads/...' -> keep
+ * - if absolute URL -> extract basename and return '/uploads/products/<basename>'
+ * - if bare filename -> return '/uploads/products/<basename>'
+ */
+function normalizeImage(u) {
+  if (!u) return u;
+  const s = String(u).trim();
+  if (s === "") return s;
+
+  // already good
+  if (s.startsWith("/uploads/")) return s;
+
+  // absolute URL -> extract basename
+  try {
+    // handle protocol-relative too //host/...
+    if (/^(https?:)?\/\//i.test(s)) {
+      const basename = path.basename(new URL(s, "http://example.com").pathname);
+      return `/uploads/products/${basename}`;
+    }
+  } catch (e) {
+    // fallback to path.basename
+    const basename = path.basename(s);
+    if (basename) return `/uploads/products/${basename}`;
+  }
+
+  // starts with 'uploads/' -> normalize to '/uploads/...'
+  if (s.startsWith("uploads/")) return `/${s}`;
+
+  // otherwise treat as a filename or other path -> basename
+  return `/uploads/products/${path.basename(s)}`;
+}
+
+// Normalize product object (returns shallow copy)
+function normalizeProduct(p) {
+  if (!p) return p;
+  const copy = { ...p };
+  try {
+    if (Array.isArray(copy.images) && copy.images.length) {
+      copy.images = copy.images.map((u) => normalizeImage(u));
+    } else {
+      copy.images = Array.isArray(copy.images) ? copy.images : [];
+    }
+
+    if (copy.image && typeof copy.image === "string") {
+      copy.image = normalizeImage(copy.image);
+    } else if (!copy.image && copy.images && copy.images.length) {
+      copy.image = copy.images[0];
+    }
+  } catch (e) {
+    // Be defensive: if normalization fails, just return original fields
+    console.warn("normalizeProduct error", e && e.message);
+  }
+  return copy;
+}
+
 // ---------- ROUTES ----------
 
 // GET /api/admin/products - list all products
@@ -159,20 +216,10 @@ router.get("/", requireAuth, requireAdmin, async (req, res) => {
       q.$or = [{ name: re }, { description: re }, { category: re }];
     }
     const list = await Product.find(q).sort({ createdAt: -1 }).lean();
-    // normalize image fields to public URLs if they are stored as filenames (some admins store full paths already)
-    const norm = list.map((p) => {
-      const cp = { ...p };
-      if (Array.isArray(cp.images) && cp.images.length) {
-        cp.images = cp.images.map((u) =>
-          u && String(u).startsWith("/uploads/")
-            ? u
-            : productImagePathFilename(u) || u
-        );
-      }
-      if (cp.image && !String(cp.image).startsWith("/uploads/"))
-        cp.image = productImagePathFilename(cp.image) || cp.image;
-      return cp;
-    });
+
+    // normalize image fields to public URLs if they are stored as filenames or absolute URLs
+    const norm = list.map((p) => normalizeProduct(p));
+
     return res.json(norm);
   } catch (err) {
     console.error("GET /api/admin/products error:", err);
@@ -236,9 +283,10 @@ router.post(
       await prod.save();
 
       // populate minimal fields for response
-      const out = await Product.findById(prod._id).lean();
+      const outRaw = await Product.findById(prod._id).lean();
+      const out = normalizeProduct(outRaw);
 
-      // notify admins / frontend via realtime channel
+      // notify admins / frontend via realtime channel (send normalized product)
       try {
         const realtime = getRealtime(req.app);
         if (realtime && typeof realtime.emitToAdmins === "function") {
@@ -348,9 +396,10 @@ router.put(
       product.updatedAt = Date.now();
       await product.save();
 
-      const out = await Product.findById(product._id).lean();
+      const outRaw = await Product.findById(product._id).lean();
+      const out = normalizeProduct(outRaw);
 
-      // realtime notify
+      // realtime notify (send normalized product)
       try {
         const realtime = getRealtime(req.app);
         if (realtime && typeof realtime.emitToAdmins === "function") {
