@@ -1,8 +1,8 @@
 // server/routes/publicProducts.js
 // Public products API used by storefront pages.
 // Supports:
-//  - GET /api/products?category=Category%20Name
-//  - GET /api/products/:slug  (slug -> category mapping)
+//  - GET /api/products?category=Category%20Name   (category can be label or slug)
+//  - GET /api/products/:slug  (slug -> category mapping, also matches slug stored in DB)
 //  - GET /api/products/id/:id (single product by mongo _id)
 //  - GET /api/products        (all products)
 // Normalizes product.image / product.images into absolute URLs using per-request origin
@@ -98,24 +98,44 @@ function normalizeProductImages(product, req) {
 }
 
 // helper to build query from req
+// NOTE: category query param accepts either the human label ("Domestic RO System")
+// or the slug ("domestic-ro") — we construct an $or accordingly.
 function buildQuery(req) {
   const q = {};
 
-  // category via query param
-  if (req.query.category) q.category = req.query.category;
+  // category via query param: accept slug or label
+  if (req.query.category) {
+    const cat = String(req.query.category || "").trim();
+    const or = [];
+
+    // if cat matches a known slug key, add mapped label
+    const mapped = CATEGORY_MAP[cat.toLowerCase()];
+    if (mapped) or.push({ category: mapped });
+
+    // always add category equal to provided string (handles slug stored directly in DB)
+    or.push({ category: cat });
+
+    // also add regex fallback to be tolerant (case-insensitive)
+    try {
+      const catRe = safeRegexFromString(cat);
+      if (catRe) or.push({ category: catRe });
+    } catch (e) {}
+
+    if (or.length) q.$or = or;
+  }
 
   // support both `q` and `search` params (client may send either)
   const searchTerm = (req.query.q || req.query.search || "").trim();
   if (searchTerm) {
     const re = safeRegexFromString(searchTerm);
     if (re)
-      q.$or = [
+      q.$or = (q.$or || []).concat([
         { name: re },
         { title: re },
         { description: re },
         { category: re },
         { brand: re },
-      ];
+      ]);
   }
 
   // optional: only in-stock by default (client may pass inStock=false)
@@ -178,6 +198,8 @@ router.get("/id/:id", async (req, res) => {
 });
 
 // GET /api/products/:slug  -> map slug to category (keeps backward compatibility)
+// Updated: will match products where category equals mapped label OR equals the slug value,
+// falling back to regex matches and name/description scan.
 router.get("/:slug", async (req, res) => {
   try {
     if (!Product)
@@ -191,25 +213,55 @@ router.get("/:slug", async (req, res) => {
       return res.json(normalizeProductImages(p, req));
     }
 
-    const category = CATEGORY_MAP[slug];
-    if (!category) {
-      // fallback: treat slug as category guess (e.g. industrial-ro -> "industrial ro")
-      const guessed = slug.replace(/-/g, " ");
-      const re = new RegExp(
-        "^" + guessed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-        "i"
-      );
-      const productsGuess = await Product.find({ category: re })
+    // 1) Try direct matching: mapped label OR slug value stored in DB
+    const mappedLabel = CATEGORY_MAP[slug];
+    let products = [];
+    try {
+      const orClauses = [];
+      if (mappedLabel) orClauses.push({ category: mappedLabel });
+      // include slug match (in case DB stores slug directly)
+      orClauses.push({ category: slug });
+
+      // also attempt case-insensitive regex on category
+      const catRe = safeRegexFromString(slug.replace(/-/g, " "));
+      if (catRe) orClauses.push({ category: catRe });
+
+      products = await Product.find({ $or: orClauses })
         .sort({ createdAt: -1 })
         .lean();
-      if (productsGuess.length > 0)
-        return res.json(productsGuess.map((p) => normalizeProductImages(p, req)));
-      return res.status(404).json({ error: "Unknown category slug" });
+    } catch (e) {
+      products = [];
     }
-    const products = await Product.find({ category })
+
+    if (products && products.length > 0) {
+      return res.json(products.map((p) => normalizeProductImages(p, req)));
+    }
+
+    // 2) fallback: treat slug as category guess (e.g. industrial-ro -> "industrial ro")
+    const guessed = slug.replace(/-/g, " ");
+    const re = new RegExp(
+      "^" + guessed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      "i"
+    );
+    const productsGuess = await Product.find({ category: re })
       .sort({ createdAt: -1 })
       .lean();
-    return res.json(products.map((p) => normalizeProductImages(p, req)));
+    if (productsGuess.length > 0)
+      return res.json(productsGuess.map((p) => normalizeProductImages(p, req)));
+
+    // 3) last-ditch: scan name/description for the guessed words
+    const altRe = safeRegexFromString(guessed);
+    if (altRe) {
+      const alt = await Product.find({
+        $or: [{ name: altRe }, { description: altRe }],
+      })
+        .sort({ createdAt: -1 })
+        .limit(200)
+        .lean();
+      if (alt && alt.length) return res.json(alt.map((p) => normalizeProductImages(p, req)));
+    }
+
+    return res.status(404).json({ error: "Unknown category slug" });
   } catch (err) {
     console.error("GET /api/products/:slug error:", err);
     return res.status(500).json({ error: "Server error" });
