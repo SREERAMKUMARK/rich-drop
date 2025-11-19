@@ -5,8 +5,8 @@
 //  - GET /api/products/:slug  (slug -> category mapping)
 //  - GET /api/products/id/:id (single product by mongo _id)
 //  - GET /api/products        (all products)
-// Added: accepts `q` or `search` query param, supports page & limit
-// Added: normalizes product.image / product.images into absolute URLs using APP_ORIGIN
+// Normalizes product.image / product.images into absolute URLs using per-request origin
+// Prefer process.env.APP_ORIGIN when provided; otherwise derive from request (protocol + host).
 
 const express = require("express");
 const router = express.Router();
@@ -14,12 +14,8 @@ const path = require("path");
 const fs = require("fs");
 const mongoose = require("mongoose");
 
-// Ensure APP_ORIGIN points to the server origin so /uploads URLs resolve correctly.
-// If you deploy behind a proxy, set process.env.APP_ORIGIN accordingly.
-const APP_ORIGIN =
-  process.env.APP_ORIGIN ||
-  // prefer explicit server origin; default to localhost with server port
-  `http://localhost:${process.env.PORT || 3001}`;
+// If APP_ORIGIN set at deploy time, prefer it. Otherwise we'll derive from request.
+const CONFIG_APP_ORIGIN = process.env.APP_ORIGIN || "";
 
 // safe require for models folder
 function safeRequire(modelName) {
@@ -54,20 +50,36 @@ function safeRegexFromString(s) {
   return new RegExp(esc, "i");
 }
 
+// Build an origin string per-request: prefer CONFIG_APP_ORIGIN, otherwise derive from req
+function getRequestOrigin(req) {
+  if (CONFIG_APP_ORIGIN && CONFIG_APP_ORIGIN.trim().length) {
+    return CONFIG_APP_ORIGIN.replace(/\/+$/, "");
+  }
+  if (req && req.protocol && req.get && req.get("host")) {
+    return `${req.protocol}://${req.get("host")}`.replace(/\/+$/, "");
+  }
+  // fallback (should rarely happen on production)
+  return `http://localhost:${process.env.PORT || 3001}`;
+}
+
 // Normalize product images and other small fields to be safe for the client.
-// Returns a shallow-cloned product object with normalized image(s) and defaults.
-function normalizeProductImages(product) {
+// Accepts `req` so we can compute the correct origin dynamically.
+function normalizeProductImages(product, req) {
   if (!product || typeof product !== "object") return product;
   // shallow clone to avoid mutating mongoose doc
   const p = Object.assign({}, product);
 
+  const originBase = getRequestOrigin(req);
+
   // helper to convert possibly-relative url into absolute
   const makeAbsolute = (u) => {
     if (!u) return u;
-    if (/^https?:\/\//i.test(u)) return u;
+    const s = String(u).trim();
+    // already absolute
+    if (/^https?:\/\//i.test(s)) return s;
     // ensure starting slash
-    const cleaned = u.startsWith("/") ? u : `/${u}`;
-    return `${APP_ORIGIN}${cleaned}`;
+    const cleaned = s.startsWith("/") ? s : `/${s}`;
+    return `${originBase}${cleaned}`;
   };
 
   if (typeof p.image === "string" && p.image.length > 0) {
@@ -134,7 +146,7 @@ router.get("/", async (req, res) => {
       Product.countDocuments(q),
     ]);
 
-    const normalized = products.map(normalizeProductImages);
+    const normalized = products.map((p) => normalizeProductImages(p, req));
 
     // return array and metadata for convenience
     return res.json({
@@ -158,7 +170,7 @@ router.get("/id/:id", async (req, res) => {
     }
     const p = await Product.findById(id).lean();
     if (!p) return res.status(404).json({ error: "Product not found" });
-    return res.json(normalizeProductImages(p));
+    return res.json(normalizeProductImages(p, req));
   } catch (err) {
     console.error("GET /api/products/id/:id error:", err);
     return res.status(500).json({ error: "Server error" });
@@ -176,7 +188,7 @@ router.get("/:slug", async (req, res) => {
     if (mongoose.Types.ObjectId.isValid(slug)) {
       const p = await Product.findById(slug).lean();
       if (!p) return res.status(404).json({ error: "Product not found" });
-      return res.json(normalizeProductImages(p));
+      return res.json(normalizeProductImages(p, req));
     }
 
     const category = CATEGORY_MAP[slug];
@@ -191,13 +203,13 @@ router.get("/:slug", async (req, res) => {
         .sort({ createdAt: -1 })
         .lean();
       if (productsGuess.length > 0)
-        return res.json(productsGuess.map(normalizeProductImages));
+        return res.json(productsGuess.map((p) => normalizeProductImages(p, req)));
       return res.status(404).json({ error: "Unknown category slug" });
     }
     const products = await Product.find({ category })
       .sort({ createdAt: -1 })
       .lean();
-    return res.json(products.map(normalizeProductImages));
+    return res.json(products.map((p) => normalizeProductImages(p, req)));
   } catch (err) {
     console.error("GET /api/products/:slug error:", err);
     return res.status(500).json({ error: "Server error" });
