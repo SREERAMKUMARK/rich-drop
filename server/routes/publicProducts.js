@@ -178,6 +178,8 @@ router.get("/id/:id", async (req, res) => {
 });
 
 // GET /api/products/:slug  -> map slug to category (keeps backward compatibility)
+// Updated: will match products where category equals mapped label OR equals the slug value,
+// falling back to regex matches and name/description scan.
 router.get("/:slug", async (req, res) => {
   try {
     if (!Product)
@@ -191,25 +193,56 @@ router.get("/:slug", async (req, res) => {
       return res.json(normalizeProductImages(p, req));
     }
 
-    const category = CATEGORY_MAP[slug];
-    if (!category) {
-      // fallback: treat slug as category guess (e.g. industrial-ro -> "industrial ro")
-      const guessed = slug.replace(/-/g, " ");
-      const re = new RegExp(
-        "^" + guessed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-        "i"
-      );
-      const productsGuess = await Product.find({ category: re })
-        .sort({ createdAt: -1 })
-        .lean();
-      if (productsGuess.length > 0)
-        return res.json(productsGuess.map((p) => normalizeProductImages(p, req)));
-      return res.status(404).json({ error: "Unknown category slug" });
+    const mappedLabel = CATEGORY_MAP[slug];
+
+    // Build an OR query that will match either the mapped label OR the slug as stored in DB.
+    // This handles admin UI storing the slug and older data storing the label.
+    let products = [];
+    try {
+      const orClauses = [];
+      if (mappedLabel) orClauses.push({ category: mappedLabel });
+      // always include slug match in case DB stores slug directly
+      orClauses.push({ category: slug });
+
+      if (orClauses.length) {
+        products = await Product.find({ $or: orClauses })
+          .sort({ createdAt: -1 })
+          .lean();
+      }
+    } catch (e) {
+      // ignore and proceed to fallbacks
+      products = [];
     }
-    const products = await Product.find({ category })
+
+    if (products && products.length > 0) {
+      return res.json(products.map((p) => normalizeProductImages(p, req)));
+    }
+
+    // fallback: treat slug as category guess (e.g. industrial-ro -> "industrial ro")
+    const guessed = slug.replace(/-/g, " ");
+    const re = new RegExp(
+      "^" + guessed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      "i"
+    );
+    const productsGuess = await Product.find({ category: re })
       .sort({ createdAt: -1 })
       .lean();
-    return res.json(products.map((p) => normalizeProductImages(p, req)));
+    if (productsGuess.length > 0)
+      return res.json(productsGuess.map((p) => normalizeProductImages(p, req)));
+
+    // last-ditch: scan name/description for the guessed words
+    const altRe = safeRegexFromString(guessed);
+    if (altRe) {
+      const alt = await Product.find({
+        $or: [{ name: altRe }, { description: altRe }],
+      })
+        .sort({ createdAt: -1 })
+        .limit(200)
+        .lean();
+      if (alt && alt.length) return res.json(alt.map((p) => normalizeProductImages(p, req)));
+    }
+
+    return res.status(404).json({ error: "Unknown category slug" });
   } catch (err) {
     console.error("GET /api/products/:slug error:", err);
     return res.status(500).json({ error: "Server error" });
