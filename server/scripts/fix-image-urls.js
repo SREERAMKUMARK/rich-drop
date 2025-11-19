@@ -1,50 +1,57 @@
-// scripts/fix-image-urls.js
-require("dotenv").config({ path: "./server/.env" });
 const mongoose = require("mongoose");
-const path = require("path");
+const Product = require("../models/Product"); // adjust if your path differs
 
-const MONGO = process.env.MONGO_URL || process.env.MONGO_URI;
-if (!MONGO) {
-  console.error("Set MONGO_URL env before running");
-  process.exit(1);
-}
+const MONGO = process.env.MONGODB_URI || "your_connection_string";
 
-// change these
-const FROM = "http://localhost:10000";
-const TO = process.env.IMAGE_FIX_TO || "https://richdrop.online";
+async function run() {
+  await mongoose.connect(MONGO);
+  console.log("Connected");
 
-async function main() {
-  await mongoose.connect(MONGO, { useNewUrlParser: true, useUnifiedTopology: true });
-  const Product = require(path.join(__dirname, "server", "models", "Product"));
+  const products = await Product.find({});
+  let count = 0;
 
-  // find products where image contains FROM or images array contains FROM
-  const docs = await Product.find({
-    $or: [
-      { image: { $regex: FROM } },
-      { images: { $elemMatch: { $regex: FROM } } },
-    ],
-  }).lean();
+  for (const p of products) {
+    let changed = false;
 
-  console.log("Found", docs.length, "product(s) to update");
+    const fix = (url) => {
+      if (!url) return url;
 
-  for (const doc of docs) {
-    const update = {};
-    if (doc.image && typeof doc.image === "string" && doc.image.includes(FROM)) {
-      update.image = doc.image.replace(new RegExp(FROM, "g"), TO);
+      // If stored as absolute localhost URL, convert to /uploads/...
+      if (url.includes("localhost") || url.includes("127.0.0.1")) {
+        const filename = url.split("/").pop();
+        return `/uploads/${filename}`;
+      }
+
+      // If stored as "uploads/...", normalize
+      if (url.startsWith("uploads/")) return `/${url}`;
+
+      return url;
+    };
+
+    if (Array.isArray(p.images)) {
+      const fixed = p.images.map(fix);
+      if (JSON.stringify(fixed) !== JSON.stringify(p.images)) {
+        p.images = fixed;
+        changed = true;
+      }
     }
-    if (Array.isArray(doc.images)) {
-      update.images = doc.images.map((u) => (typeof u === "string" ? u.replace(new RegExp(FROM, "g"), TO) : u));
+
+    if (p.image) {
+      const fixed = fix(p.image);
+      if (fixed !== p.image) {
+        p.image = fixed;
+        changed = true;
+      }
     }
-    if (Object.keys(update).length) {
-      await Product.updateOne({ _id: doc._id }, { $set: update });
-      console.log("Updated", doc._id.toString());
+
+    if (changed) {
+      await p.save();
+      count++;
     }
   }
 
-  console.log("Migration done");
-  await mongoose.disconnect();
+  console.log("Updated products:", count);
+  process.exit(0);
 }
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+
+run().catch((e) => console.error(e));
