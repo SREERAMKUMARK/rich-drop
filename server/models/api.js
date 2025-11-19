@@ -1,12 +1,17 @@
 import axios from "axios";
 
+// Use Render server itself as API base
+const API_BASE =
+  process.env.API_BASE ||
+  process.env.SERVER_URL ||
+  "https://rich-drop-server.onrender.com"; // fallback
+
 export const api = axios.create({
-  baseURL: "http://localhost:3001",
+  baseURL: API_BASE,
 });
 
-// Because your server mounts review routes at "/", we keep prefix empty.
-// If you later mount at "/products", set API_PREFIX = "products".
-export const API_PREFIX = ""; // "" or "products"
+// If your reviews are mounted at /:id/reviews
+export const API_PREFIX = ""; 
 
 export const reviewPath = (id, suffix = "") =>
   `/${API_PREFIX ? API_PREFIX + "/" : ""}${id}/reviews${suffix}`;
