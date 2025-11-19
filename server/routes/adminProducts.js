@@ -5,6 +5,7 @@ const path = require("path");
 const fs = require("fs");
 const multer = require("multer");
 const mongoose = require("mongoose");
+require("dotenv").config();
 
 // Safe require helper (same pattern you used elsewhere)
 function safeRequire(modelName) {
@@ -34,11 +35,9 @@ try {
 // helper: ensure "admin" role if req.user exists
 function requireAdmin(req, res, next) {
   try {
-    // if no user context, requireAuth should have prevented this; return 401 to be safe
     if (!req.user) {
       return res.status(401).json({ error: "Authentication required" });
     }
-    // allow if role === 'admin' or isAdmin flag
     if (req.user.role === "admin" || req.user.isAdmin) return next();
     return res.status(403).json({ error: "Admin access required" });
   } catch (e) {
@@ -56,7 +55,6 @@ const storage = multer.diskStorage({
     cb(null, UPLOAD_DIR);
   },
   filename: function (req, file, cb) {
-    // unique filename: timestamp-random-originalname (sanitized)
     const safeName = (file.originalname || "file")
       .replace(/[^a-z0-9.\-_]/gi, "_")
       .slice(0, 200);
@@ -65,13 +63,10 @@ const storage = multer.diskStorage({
   },
 });
 
-// File filter: accept any image MIME type (image/*) — supports jpg/png/webp/gif/svg
+// File filter: accept image MIME types
 function fileFilter(req, file, cb) {
   if (!file || !file.mimetype || !file.mimetype.startsWith("image/")) {
-    return cb(
-      new Error("Only image files are allowed for product images"),
-      false
-    );
+    return cb(new Error("Only image files are allowed for product images"), false);
   }
   cb(null, true);
 }
@@ -85,8 +80,6 @@ const upload = multer({
 // realtime helper: prefer utils/realtime(req.app) if present
 function getRealtime(app) {
   try {
-    // if you have server/utils/realtime that returns { emitToAdmins, emitToUser, emitAll... }
-    // require it with (app) signature
     const rtPath = path.join(__dirname, "..", "utils", "realtime");
     if (fs.existsSync(rtPath + ".js") || fs.existsSync(rtPath)) {
       const realtime = require(rtPath)(app);
@@ -96,7 +89,6 @@ function getRealtime(app) {
     // ignore
   }
 
-  // fallback to raw io
   const io = app && app.get ? app.get("io") : null;
   if (io) {
     return {
@@ -136,48 +128,58 @@ async function removeFiles(files = []) {
 // Helper: convert stored file name -> public path served from /uploads/products/...
 function productImagePathFilename(filename) {
   if (!filename) return null;
-  // store relative path as '/uploads/products/<filename>'
   return `/uploads/products/${path.basename(filename)}`;
 }
 
 /**
  * normalizeImage
- * - if value is already '/uploads/...' -> keep
+ * - if value starts with '/uploads/' -> keep as-is
  * - if absolute URL -> extract basename and return '/uploads/products/<basename>'
- * - if bare filename -> return '/uploads/products/<basename>'
+ * - if bare filename or uploads/.. -> make '/uploads/products/<basename>'
  */
 function normalizeImage(u) {
   if (!u) return u;
   const s = String(u).trim();
   if (s === "") return s;
 
-  // already good
   if (s.startsWith("/uploads/")) return s;
 
-  // absolute URL -> extract basename
-  try {
-    // handle protocol-relative too //host/...
-    if (/^(https?:)?\/\//i.test(s)) {
-      const basename = path.basename(new URL(s, "http://example.com").pathname);
+  // If absolute or protocol-relative url -> extract basename
+  if (/^(https?:)?\/\//i.test(s)) {
+    try {
+      // using URL to parse path
+      const parsed = new URL(s.startsWith("//") ? `${(process.env.APP_ORIGIN || "http://example.com").split("//")[0]}:${""}${s}` : s);
+      const basename = path.basename(parsed.pathname || s);
       return `/uploads/products/${basename}`;
+    } catch (e) {
+      const basename = path.basename(s);
+      if (basename) return `/uploads/products/${basename}`;
     }
-  } catch (e) {
-    // fallback to path.basename
-    const basename = path.basename(s);
-    if (basename) return `/uploads/products/${basename}`;
   }
 
-  // starts with 'uploads/' -> normalize to '/uploads/...'
   if (s.startsWith("uploads/")) return `/${s}`;
 
-  // otherwise treat as a filename or other path -> basename
   return `/uploads/products/${path.basename(s)}`;
 }
 
-// Normalize product object (returns shallow copy)
-function normalizeProduct(p) {
+// Build request origin - prefer process.env.APP_ORIGIN if defined, otherwise derive from req
+function getRequestOrigin(req) {
+  const configured = (process.env.APP_ORIGIN || "").trim();
+  if (configured) return configured.replace(/\/+$/, "");
+  if (req && req.protocol && req.get) {
+    const host = req.get("host");
+    if (host) return `${req.protocol}://${host}`.replace(/\/+$/, "");
+  }
+  return `http://localhost:${process.env.PORT || 3001}`;
+}
+
+// Normalize product object (returns shallow copy).
+// By default returns relative '/uploads/...' paths.
+// If options.absolute = true, convert those to absolute URLs using APP_ORIGIN or request host.
+function normalizeProduct(p, req = null, options = { absolute: false }) {
   if (!p) return p;
   const copy = { ...p };
+
   try {
     if (Array.isArray(copy.images) && copy.images.length) {
       copy.images = copy.images.map((u) => normalizeImage(u));
@@ -190,8 +192,24 @@ function normalizeProduct(p) {
     } else if (!copy.image && copy.images && copy.images.length) {
       copy.image = copy.images[0];
     }
+
+    // price/stock defaults
+    copy.price = typeof copy.price !== "undefined" ? copy.price : copy.mrp ?? 0;
+    copy.stock = typeof copy.stock !== "undefined" ? copy.stock : 0;
+
+    // if absolute requested, build absolute URLs
+    if (options && options.absolute) {
+      const origin = getRequestOrigin(req);
+      if (copy.image && typeof copy.image === "string") {
+        copy.image = origin + (copy.image.startsWith("/") ? copy.image : `/${copy.image}`);
+      }
+      if (Array.isArray(copy.images)) {
+        copy.images = copy.images.map((im) =>
+          im ? origin + (im.startsWith("/") ? im : `/${im}`) : im
+        );
+      }
+    }
   } catch (e) {
-    // Be defensive: if normalization fails, just return original fields
     console.warn("normalizeProduct error", e && e.message);
   }
   return copy;
@@ -200,29 +218,25 @@ function normalizeProduct(p) {
 // ---------- ROUTES ----------
 
 // GET /api/admin/products - list all products
+// If client passes ?absolute=true we will return absolute image URLs.
 router.get("/", requireAuth, requireAdmin, async (req, res) => {
   try {
-    if (!Product)
-      return res.status(500).json({ error: "Product model missing" });
+    if (!Product) return res.status(500).json({ error: "Product model missing" });
 
     const q = {};
-    // optional filters for admin listing
     if (req.query.category) q.category = req.query.category;
     if (req.query.q) {
-      const re = new RegExp(
-        req.query.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-        "i"
-      );
+      const re = new RegExp(req.query.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
       q.$or = [{ name: re }, { description: re }, { category: re }];
     }
-    const list = await Product.find(q).sort({ createdAt: -1 }).lean();
 
-    // normalize image fields to public URLs if they are stored as filenames or absolute URLs
-    const norm = list.map((p) => normalizeProduct(p));
+    const list = await Product.find(q).sort({ createdAt: -1 }).lean();
+    const absolute = String(req.query.absolute || "").toLowerCase() === "true";
+    const norm = list.map((p) => normalizeProduct(p, req, { absolute }));
 
     return res.json(norm);
   } catch (err) {
-    console.error("GET /api/admin/products error:", err);
+    console.error("GET /api/admin/products error:", err && err.stack ? err.stack : err);
     return res.status(500).json({ error: "Server error" });
   }
 });
@@ -235,21 +249,15 @@ router.post(
   upload.array("images", 8),
   async (req, res) => {
     try {
-      if (!Product)
-        return res.status(500).json({ error: "Product model missing" });
+      if (!Product) return res.status(500).json({ error: "Product model missing" });
 
       const fields = req.body || {};
       const files = req.files || [];
 
-      // create product doc
       const productData = {
         name: fields.name || fields.title || "Untitled product",
         description: fields.description || "",
-        price: fields.price
-          ? Number(fields.price)
-          : fields.mrp
-          ? Number(fields.mrp)
-          : 0,
+        price: fields.price ? Number(fields.price) : fields.mrp ? Number(fields.mrp) : 0,
         mrp: fields.mrp ? Number(fields.mrp) : undefined,
         stock: fields.stock ? Number(fields.stock) : 0,
         category: fields.category || "",
@@ -259,46 +267,32 @@ router.post(
           ? Array.isArray(fields.highlights)
             ? fields.highlights
             : typeof fields.highlights === "string"
-            ? fields.highlights
-                .split("|")
-                .map((s) => s.trim())
-                .filter(Boolean)
+            ? fields.highlights.split("|").map((s) => s.trim()).filter(Boolean)
             : []
           : [],
-        // images stored as public relative paths
         images: (files || []).map((f) => productImagePathFilename(f.filename)),
       };
 
-      // optional primary image
       if (productData.images && productData.images.length) {
         productData.image = productData.images[0];
       } else if (fields.image) {
-        // if admin provided image path string
-        productData.image = /^\/uploads\//.test(fields.image)
-          ? fields.image
-          : productImagePathFilename(fields.image) || fields.image;
+        productData.image = /^\/uploads\//.test(fields.image) ? fields.image : productImagePathFilename(fields.image) || fields.image;
       }
 
       const prod = new Product(productData);
       await prod.save();
 
-      // populate minimal fields for response
       const outRaw = await Product.findById(prod._id).lean();
-      const out = normalizeProduct(outRaw);
+      const absolute = String(req.query.absolute || "").toLowerCase() === "true";
+      const out = normalizeProduct(outRaw, req, { absolute });
 
       // notify admins / frontend via realtime channel (send normalized product)
       try {
         const realtime = getRealtime(req.app);
         if (realtime && typeof realtime.emitToAdmins === "function") {
-          realtime.emitToAdmins("admin:product:changed", {
-            action: "added",
-            product: out,
-          });
+          realtime.emitToAdmins("admin:product:changed", { action: "added", product: out });
         } else if (req.app && req.app.get("io")) {
-          req.app
-            .get("io")
-            .emit("admin:product:changed", { action: "added", product: out });
-          // also emit to storefront clients product:created for immediate user visibility
+          req.app.get("io").emit("admin:product:changed", { action: "added", product: out });
           req.app.get("io").emit("product:created", out);
         }
       } catch (e) {
@@ -307,13 +301,13 @@ router.post(
 
       return res.status(201).json(out);
     } catch (err) {
-      console.error("POST /api/admin/products error:", err);
+      console.error("POST /api/admin/products error:", err && err.stack ? err.stack : err);
       return res.status(500).json({ error: "Server error" });
     }
   }
 );
 
-// PUT /api/admin/products/:id - update product (multipart, optional images[] and removeImages comma-separated)
+// PUT /api/admin/products/:id - update product (multipart, optional images[] and removeImages)
 router.put(
   "/:id",
   requireAuth,
@@ -321,22 +315,18 @@ router.put(
   upload.array("images", 8),
   async (req, res) => {
     try {
-      if (!Product)
-        return res.status(500).json({ error: "Product model missing" });
+      if (!Product) return res.status(500).json({ error: "Product model missing" });
 
       const { id } = req.params;
-      if (!mongoose.Types.ObjectId.isValid(id))
-        return res.status(400).json({ error: "Invalid product id" });
+      if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: "Invalid product id" });
 
       const fields = req.body || {};
       const files = req.files || [];
       const product = await Product.findById(id);
       if (!product) return res.status(404).json({ error: "Product not found" });
 
-      // update primitive fields if present
       if (fields.name !== undefined) product.name = fields.name;
-      if (fields.description !== undefined)
-        product.description = fields.description;
+      if (fields.description !== undefined) product.description = fields.description;
       if (fields.price !== undefined) product.price = Number(fields.price);
       if (fields.mrp !== undefined) product.mrp = Number(fields.mrp);
       if (fields.stock !== undefined) product.stock = Number(fields.stock);
@@ -347,49 +337,27 @@ router.put(
         product.highlights = Array.isArray(fields.highlights)
           ? fields.highlights
           : fields.highlights
-          ? fields.highlights
-              .split("|")
-              .map((s) => s.trim())
-              .filter(Boolean)
+          ? fields.highlights.split("|").map((s) => s.trim()).filter(Boolean)
           : [];
       }
 
-      // handle new uploaded files -> append to product.images
       if (!Array.isArray(product.images)) product.images = [];
-      const newImagePaths = files.map((f) =>
-        productImagePathFilename(f.filename)
-      );
-      if (newImagePaths.length)
-        product.images = [...newImagePaths, ...product.images];
+      const newImagePaths = files.map((f) => productImagePathFilename(f.filename));
+      if (newImagePaths.length) product.images = [...newImagePaths, ...product.images];
 
-      // handle removeImages field (comma separated of image paths or filenames)
       if (fields.removeImages) {
-        const toRemove = String(fields.removeImages)
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
+        const toRemove = Array.isArray(fields.removeImages) ? fields.removeImages : String(fields.removeImages).split(",").map((s) => s.trim()).filter(Boolean);
         if (toRemove.length) {
-          // remove from product.images
-          product.images = (product.images || []).filter(
-            (u) => !toRemove.includes(u) && !toRemove.includes(path.basename(u))
-          );
-          // delete files from disk by basename
+          product.images = (product.images || []).filter((u) => !toRemove.includes(u) && !toRemove.includes(path.basename(u)));
           const basenames = toRemove.map((t) => path.basename(t));
           const filesToUnlink = basenames.map((b) => path.join(UPLOAD_DIR, b));
           await removeFiles(filesToUnlink);
         }
       }
 
-      // set primary image if provided or ensure first image exists
       if (fields.image) {
-        product.image = fields.image.startsWith("/uploads/")
-          ? fields.image
-          : productImagePathFilename(fields.image);
-      } else if (
-        (!product.image || product.image === "") &&
-        product.images &&
-        product.images.length
-      ) {
+        product.image = fields.image.startsWith("/uploads/") ? fields.image : productImagePathFilename(fields.image);
+      } else if ((!product.image || product.image === "") && product.images && product.images.length) {
         product.image = product.images[0];
       }
 
@@ -397,21 +365,16 @@ router.put(
       await product.save();
 
       const outRaw = await Product.findById(product._id).lean();
-      const out = normalizeProduct(outRaw);
+      const absolute = String(req.query.absolute || "").toLowerCase() === "true";
+      const out = normalizeProduct(outRaw, req, { absolute });
 
       // realtime notify (send normalized product)
       try {
         const realtime = getRealtime(req.app);
         if (realtime && typeof realtime.emitToAdmins === "function") {
-          realtime.emitToAdmins("admin:product:changed", {
-            action: "updated",
-            product: out,
-          });
+          realtime.emitToAdmins("admin:product:changed", { action: "updated", product: out });
         } else if (req.app && req.app.get("io")) {
-          req.app
-            .get("io")
-            .emit("admin:product:changed", { action: "updated", product: out });
-          // also emit product:updated to storefront clients
+          req.app.get("io").emit("admin:product:changed", { action: "updated", product: out });
           req.app.get("io").emit("product:updated", out);
         }
       } catch (e) {
@@ -420,7 +383,7 @@ router.put(
 
       return res.json(out);
     } catch (err) {
-      console.error("PUT /api/admin/products/:id error:", err);
+      console.error("PUT /api/admin/products/:id error:", err && err.stack ? err.stack : err);
       return res.status(500).json({ error: "Server error" });
     }
   }
@@ -429,43 +392,28 @@ router.put(
 // DELETE /api/admin/products/:id - delete product and associated images
 router.delete("/:id", requireAuth, requireAdmin, async (req, res) => {
   try {
-    if (!Product)
-      return res.status(500).json({ error: "Product model missing" });
+    if (!Product) return res.status(500).json({ error: "Product model missing" });
 
     const { id } = req.params;
-    if (!mongoose.Types.ObjectId.isValid(id))
-      return res.status(400).json({ error: "Invalid product id" });
+    if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: "Invalid product id" });
 
     const product = await Product.findById(id);
     if (!product) return res.status(404).json({ error: "Product not found" });
 
-    // collect image basenames to delete
-    const imagesToDelete = (product.images || [])
-      .map((u) => path.basename(u))
-      .filter(Boolean);
-    if (product.image && typeof product.image === "string")
-      imagesToDelete.push(path.basename(product.image));
+    const imagesToDelete = (product.images || []).map((u) => path.basename(u)).filter(Boolean);
+    if (product.image && typeof product.image === "string") imagesToDelete.push(path.basename(product.image));
 
     await product.remove();
 
-    // delete files from disk
     const filesToUnlink = imagesToDelete.map((b) => path.join(UPLOAD_DIR, b));
     await removeFiles(filesToUnlink);
 
-    // realtime notify
     try {
       const realtime = getRealtime(req.app);
       if (realtime && typeof realtime.emitToAdmins === "function") {
-        realtime.emitToAdmins("admin:product:changed", {
-          action: "removed",
-          product: { _id: id },
-        });
+        realtime.emitToAdmins("admin:product:changed", { action: "removed", product: { _id: id } });
       } else if (req.app && req.app.get("io")) {
-        req.app.get("io").emit("admin:product:changed", {
-          action: "removed",
-          product: { _id: id },
-        });
-        // also emit product:deleted to storefront
+        req.app.get("io").emit("admin:product:changed", { action: "removed", product: { _id: id } });
         req.app.get("io").emit("product:deleted", { _id: id });
       }
     } catch (e) {
@@ -474,7 +422,7 @@ router.delete("/:id", requireAuth, requireAdmin, async (req, res) => {
 
     return res.json({ success: true });
   } catch (err) {
-    console.error("DELETE /api/admin/products/:id error:", err);
+    console.error("DELETE /api/admin/products/:id error:", err && err.stack ? err.stack : err);
     return res.status(500).json({ error: "Server error" });
   }
 });
