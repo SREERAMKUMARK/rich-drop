@@ -4,22 +4,18 @@ import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { FaStar } from "react-icons/fa";
 import { Link, useNavigate } from "react-router-dom";
+import makeUrl from "./utils/makeUrl"; // <-- use the shared utility
 
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3001";
 
 /**
- * getImageUrl - normalize a stored path ("/uploads/...", "uploads/...", "http://...", "data:...")
- * into an absolute URL the browser can request. Returns "/placeholder.png" when no usable value.
+ * WaterDispenserPage
+ *
+ * Responsibilities:
+ * - Fetch products from /api/products/water-dispenser (server route)
+ * - Normalize product.image / product.images into absolute URLs using makeUrl()
+ * - Provide robust fallbacks so the UI doesn't show broken images
  */
-function getImageUrl(u) {
-  if (!u) return "/placeholder.png";
-  if (/^data:/i.test(u)) return u; // allow data URLs
-  if (/^https?:\/\//i.test(u)) return u;
-  // ensure leading slash and prefix API_BASE
-  const cleaned = u.startsWith("/") ? u : `/${u}`;
-  return `${API_BASE.replace(/\/$/, "")}${cleaned}`;
-}
-
 export default function WaterDispenserPage() {
   const navigate = useNavigate();
   const [products, setProducts] = useState([]);
@@ -36,23 +32,22 @@ export default function WaterDispenserPage() {
       // Normalize image fields for each product so UI gets absolute urls
       const normalized = list.map((p) => {
         const copy = { ...p };
+
         // unify images array
         if (!Array.isArray(copy.images) && copy.image) {
           copy.images = [copy.image];
         }
         if (!Array.isArray(copy.images)) copy.images = [];
 
-        // make absolute urls
+        // convert to absolute urls using makeUrl (handles Cloudinary, absolute, data:, /uploads, bare names)
         copy.images = copy.images
-          .map((u) => (u ? getImageUrl(u) : "/placeholder.png"))
+          .map((u) => (u ? makeUrl(u) : "/placeholder.png"))
           .filter(Boolean);
-        copy.image = copy.image
-          ? getImageUrl(copy.image)
-          : copy.images[0] || "/placeholder.png";
+
+        copy.image = copy.image ? makeUrl(copy.image) : copy.images[0] || "/placeholder.png";
 
         // defensive fallbacks
-        copy.price =
-          typeof copy.price !== "undefined" ? copy.price : copy.mrp ?? 0;
+        copy.price = typeof copy.price !== "undefined" ? copy.price : copy.mrp ?? 0;
         copy.stock = typeof copy.stock !== "undefined" ? copy.stock : 0;
 
         return copy;
@@ -77,10 +72,7 @@ export default function WaterDispenserPage() {
       <div className="bg-white shadow-sm py-3 sticky-top">
         <div className="container d-flex justify-content-between align-items-center">
           <h2 className="fw-bold text-primary m-0">🚰 Water Dispensers</h2>
-          <Link
-            to="/dashboard"
-            className="btn btn-outline-primary rounded-pill"
-          >
+          <Link to="/dashboard" className="btn btn-outline-primary rounded-pill">
             Back to Dashboard
           </Link>
         </div>
@@ -117,18 +109,12 @@ export default function WaterDispenserPage() {
               >
                 <div
                   className="card border-0 shadow-sm rounded-4 h-100"
-                  onClick={() =>
-                    navigate(`/disproduct/${product._id || product.id}`)
-                  }
+                  onClick={() => navigate(`/disproduct/${product._id || product.id}`)}
                   style={{ cursor: "pointer" }}
                 >
-                  {/* Robust img src: product.image should already be normalized by load() */}
+                  {/* image should already be normalized by load() */}
                   <img
-                    src={
-                      product.image ||
-                      (product.images && product.images[0]) ||
-                      "/placeholder.png"
-                    }
+                    src={product.image || (product.images && product.images[0]) || "/placeholder.png"}
                     className="card-img-top rounded-top-4"
                     alt={product.name || "Product"}
                     style={{
@@ -139,6 +125,7 @@ export default function WaterDispenserPage() {
                       background: "#f6f8fb",
                     }}
                     onError={(e) => {
+                      // one-time fallback to avoid flicker loops
                       e.currentTarget.onerror = null;
                       e.currentTarget.src = "/placeholder.png";
                     }}
@@ -150,21 +137,13 @@ export default function WaterDispenserPage() {
                       {Array.from({ length: 5 }, (_, i) => (
                         <FaStar
                           key={i}
-                          className={`me-1 ${
-                            i < Math.floor(product.rating || 4)
-                              ? "text-warning"
-                              : "text-secondary"
-                          }`}
+                          className={`me-1 ${i < Math.floor(product.rating || 4) ? "text-warning" : "text-secondary"}`}
                         />
                       ))}
-                      <small className="text-muted ms-1">
-                        {(product.rating || 4).toFixed(1)}
-                      </small>
+                      <small className="text-muted ms-1">{(product.rating || 4).toFixed(1)}</small>
                     </div>
 
-                    <p className="fw-bold fs-5 text-primary">
-                      ₹ {product.price || product.mrp || 0}
-                    </p>
+                    <p className="fw-bold fs-5 text-primary">₹ {product.price || product.mrp || 0}</p>
                   </div>
                 </div>
               </motion.div>
