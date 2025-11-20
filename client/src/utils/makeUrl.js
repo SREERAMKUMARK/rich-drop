@@ -3,16 +3,18 @@
 // Supports: absolute URLs, data URIs, "/uploads/..." server paths,
 // bare filenames ("abc.jpg") and optional VITE_UPLOADS_BASE.
 
-/* NOTE: Vercel / your deployment uses VITE_API_URL and VITE_UPLOADS_BASE.
-   This file reads those exact names. */
+/* NOTE:
+   This reads VITE_API_BASE and VITE_UPLOADS_BASE (used in your client).
+   Ensure these are set in your environment when building/deploying.
+*/
 
-const VITE_API_URL =
-  (import.meta && import.meta.env && import.meta.env.VITE_API_URL) || "";
+const VITE_API_BASE =
+  (import.meta && import.meta.env && import.meta.env.VITE_API_BASE) || "";
 const VITE_UPLOADS_BASE =
   (import.meta && import.meta.env && import.meta.env.VITE_UPLOADS_BASE) || "";
 
 /* normalize base values (remove trailing slashes) */
-const API_BASE = VITE_API_URL ? VITE_API_URL.replace(/\/+$/, "") : "";
+const API_BASE = VITE_API_BASE ? VITE_API_BASE.replace(/\/+$/, "") : "";
 const UPLOADS_BASE_RAW = VITE_UPLOADS_BASE
   ? VITE_UPLOADS_BASE.replace(/\/+$/, "")
   : "";
@@ -42,7 +44,7 @@ export default function makeUrl(u) {
 
   // absolute or protocol-relative URL
   if (/^(https?:)?\/\//i.test(s)) {
-    // e.g. //cdn.example.com/..  -> keep protocol
+    // protocol-relative like //cdn.example.com/.. -> preserve current page protocol
     if (s.startsWith("//")) return `${window.location.protocol}${s}`;
     return s;
   }
@@ -65,11 +67,11 @@ export default function makeUrl(u) {
     normalized = `/uploads/${s}`;
   }
 
-  // Now construct final URL carefully to avoid double "/uploads" if uploadsBase already ends with "/uploads"
+  // Now construct final URL carefully to avoid duplicate "/uploads"
   const uploadsBaseNormalized = uploadsBase.replace(/\/+$/, ""); // no trailing slash
   if (/^\/uploads\//.test(normalized)) {
     // normalized starts with "/uploads/..."
-    // if uploadsBaseNormalized already endsWith "/uploads", append the rest without duplicating
+    // If uploadsBaseNormalized already endsWith "/uploads", append the rest without duplicating
     if (uploadsBaseNormalized.toLowerCase().endsWith("/uploads")) {
       return uploadsBaseNormalized + normalized.replace(/^\/uploads/, "");
     }
