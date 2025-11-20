@@ -11,20 +11,9 @@ import {
 } from "react-icons/fa";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useCart } from "./CartContext";
+import makeUrl from "./utils/makeUrl";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3001";
-
-/**
- * makeUrl - same normalization used elsewhere: returns absolute url or placeholder.
- */
-function makeUrl(u) {
-  if (!u) return "/placeholder.png";
-  if (/^data:/i.test(u)) return u;
-  if (/^https?:\/\//i.test(u)) return u;
-  // ensure leading slash
-  const cleaned = u.startsWith("/") ? u : `/${u}`;
-  return `${API_BASE.replace(/\/$/, "")}${cleaned}`;
-}
 
 export default function DisProductDetailsPage() {
   const { id } = useParams();
@@ -32,6 +21,7 @@ export default function DisProductDetailsPage() {
   const { addToCart } = useCart();
 
   const [product, setProduct] = useState(null);
+  const [mainImage, setMainImage] = useState("/placeholder.png");
   const [reviews, setReviews] = useState([]);
   const [summary, setSummary] = useState({ avgRating: 0, count: 0 });
   const [loading, setLoading] = useState(true);
@@ -113,19 +103,32 @@ export default function DisProductDetailsPage() {
     try {
       const res = await axios.get(`${API_BASE}/api/products/id/${id}`);
       const p = res.data;
+
       if (p) {
-        // normalize images to absolute URLs so <img src> always works
-        if (Array.isArray(p.images)) p.images = p.images.map((u) => makeUrl(u));
-        else p.images = [];
-        p.image = p.image
-          ? makeUrl(p.image)
-          : p.images[0] || "/placeholder.png";
+        // normalize images to absolute URLs using makeUrl()
+        let imgs = [];
+        if (Array.isArray(p.images) && p.images.length) {
+          imgs = p.images.map((u) => (u ? makeUrl(u) : null)).filter(Boolean);
+        } else if (p.image) {
+          imgs = [p.image];
+        }
+
+        // convert each via makeUrl, ensure at least one placeholder
+        imgs = imgs.map((u) => makeUrl(u));
+        if (!imgs.length) imgs = ["/placeholder.png"];
+
+        p.images = imgs;
+        p.image = p.image ? makeUrl(p.image) : imgs[0] || "/placeholder.png";
 
         // defensive fields
         p.price = typeof p.price !== "undefined" ? p.price : p.mrp ?? 0;
         p.stock = typeof p.stock !== "undefined" ? p.stock : 0;
+
+        setProduct(p);
+        setMainImage(p.image || imgs[0] || "/placeholder.png");
+      } else {
+        setProduct(null);
       }
-      setProduct(p);
     } catch (err) {
       console.error("Failed to load product:", err);
       setProduct(null);
@@ -145,9 +148,7 @@ export default function DisProductDetailsPage() {
         .get(`${API_BASE}/api/products/${id}/reviews/summary`)
         .catch(() => ({ data: { avgRating: 0, count: 0 } }));
       const [listRes, sumRes] = await Promise.all([listPromise, sumPromise]);
-      setReviews(
-        Array.isArray(listRes.data) ? listRes.data : listRes.data || []
-      );
+      setReviews(Array.isArray(listRes.data) ? listRes.data : listRes.data || []);
       setSummary(sumRes.data || { avgRating: 0, count: 0 });
     } catch (err) {
       console.warn("fetchReviews error", err);
@@ -232,10 +233,17 @@ export default function DisProductDetailsPage() {
   const onAddToCart = async () => {
     if (!product) return;
     try {
-      await addToCart(product);
+      // ensure consistent id/quantity shape for cart
+      const payload = {
+        ...(product || {}),
+        id: product._id || product.id,
+        quantity: 1,
+      };
+      await addToCart(payload);
       flyToCart();
     } catch (err) {
       console.warn("addToCart failed", err);
+      alert("Failed to add to cart.");
     }
   };
 
@@ -251,13 +259,8 @@ export default function DisProductDetailsPage() {
     return (
       <div className="container py-5 text-center">
         <h2 className="mb-3">Product not found</h2>
-        <p className="text-muted">
-          The product you’re looking for doesn’t exist.
-        </p>
-        <button
-          className="btn btn-outline-primary mt-2"
-          onClick={() => navigate(-1)}
-        >
+        <p className="text-muted">The product you’re looking for doesn’t exist.</p>
+        <button className="btn btn-outline-primary mt-2" onClick={() => navigate(-1)}>
           ← Go Back
         </button>
       </div>
@@ -268,12 +271,7 @@ export default function DisProductDetailsPage() {
     <div className="container py-5">
       <style>{styles}</style>
 
-      <button
-        ref={cartRef}
-        className="cart-fab"
-        aria-label="Open cart"
-        onClick={() => navigate("/cart")}
-      >
+      <button ref={cartRef} className="cart-fab" aria-label="Open cart" onClick={() => navigate("/cart")}>
         <FaShoppingCart />
       </button>
       {addedToast && <div className="added-toast">✓ Added to cart</div>}
@@ -283,11 +281,7 @@ export default function DisProductDetailsPage() {
           <div className="img-wrap text-center bg-white rounded-4 shadow-sm p-3">
             <img
               ref={imgRef}
-              src={
-                (product.images && product.images[0]) ||
-                product.image ||
-                "/placeholder.png"
-              }
+              src={mainImage || (product.images && product.images[0]) || product.image || "/placeholder.png"}
               alt={product.name}
               className="img-fluid rounded-4"
               style={{
@@ -312,6 +306,40 @@ export default function DisProductDetailsPage() {
             >
               <FaHeart />
             </button>
+
+            {/* thumbnails */}
+            {product.images && product.images.length > 1 && (
+              <div className="d-flex gap-2 justify-content-center mt-3 flex-wrap">
+                {product.images.map((u, i) => (
+                  <button
+                    key={`${u}-${i}`}
+                    className="btn p-0 border rounded"
+                    style={{
+                      width: 72,
+                      height: 56,
+                      overflow: "hidden",
+                      background: "#fff",
+                    }}
+                    onClick={() => setMainImage(u)}
+                    aria-label={`Show image ${i + 1}`}
+                  >
+                    <img
+                      src={u}
+                      alt={`${product.name} ${i + 1}`}
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "cover",
+                      }}
+                      onError={(e) => {
+                        e.currentTarget.onerror = null;
+                        e.currentTarget.src = "/placeholder.png";
+                      }}
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
@@ -324,23 +352,17 @@ export default function DisProductDetailsPage() {
                 key={i}
                 style={{
                   marginRight: 2,
-                  color:
-                    i < Math.round(summary.avgRating || product.rating || 4)
-                      ? "#ffc107"
-                      : "#e4e5e9",
+                  color: i < Math.round(summary.avgRating || product.rating || 4) ? "#ffc107" : "#e4e5e9",
                 }}
               />
             ))}
             <small className="text-muted ms-2">
-              {(summary.avgRating || product.rating || 4).toFixed(1)}/5 •{" "}
-              {summary.count || 0} reviews
+              {(summary.avgRating || product.rating || 4).toFixed(1)}/5 • {summary.count || 0} reviews
             </small>
           </div>
 
           <div className="d-flex align-items-end gap-3">
-            <p className="text-primary fw-bold display-6 mb-0">
-              ₹ {product.price || product.mrp || 0}
-            </p>
+            <p className="text-primary fw-bold display-6 mb-0">₹ {product.price || product.mrp || 0}</p>
             <span className="text-muted">
               MRP: <del>₹ {Number(product.price || 0) + 2000}</del>
             </span>
@@ -356,10 +378,7 @@ export default function DisProductDetailsPage() {
             <Link to="/cart" className="btn btn-warning btn-lg">
               ⚡ Buy Now
             </Link>
-            <button
-              className="btn btn-outline-primary btn-lg"
-              onClick={() => navigate(-1)}
-            >
+            <button className="btn btn-outline-primary btn-lg" onClick={() => navigate(-1)}>
               ← Back
             </button>
           </div>
@@ -390,20 +409,10 @@ export default function DisProductDetailsPage() {
       <div className="mt-5">
         <h3 className="mb-3">Customer Reviews</h3>
 
-        <form
-          onSubmit={handleSubmit}
-          className="mb-4 p-3 shadow-sm rounded bg-light"
-        >
+        <form onSubmit={handleSubmit} className="mb-4 p-3 shadow-sm rounded bg-light">
           <div className="row g-2">
             <div className="col-md-4">
-              <input
-                type="text"
-                className="form-control"
-                placeholder="Your Name"
-                value={form.username}
-                onChange={(e) => setForm({ ...form, username: e.target.value })}
-                required
-              />
+              <input type="text" className="form-control" placeholder="Your Name" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required />
             </div>
             <div className="col-md-8 d-flex align-items-center">
               <span className="me-2">Your Rating:</span>
@@ -412,36 +421,19 @@ export default function DisProductDetailsPage() {
                   key={r}
                   size={22}
                   onClick={() => setForm({ ...form, rating: r })}
-                  style={{
-                    cursor: "pointer",
-                    marginRight: 6,
-                    color: form.rating >= r ? "#ffc107" : "#e4e5e9",
-                  }}
+                  style={{ cursor: "pointer", marginRight: 6, color: form.rating >= r ? "#ffc107" : "#e4e5e9" }}
                 />
               ))}
               <span className="ms-2 text-muted">{form.rating}/5</span>
             </div>
           </div>
           <div className="mt-2">
-            <textarea
-              className="form-control"
-              placeholder="Write your review..."
-              rows={3}
-              value={form.comment}
-              onChange={(e) => setForm({ ...form, comment: e.target.value })}
-              required
-            />
+            <textarea className="form-control" placeholder="Write your review..." rows={3} value={form.comment} onChange={(e) => setForm({ ...form, comment: e.target.value })} required />
           </div>
           <div className="mt-3">
-            <button
-              type="submit"
-              className={`review-btn ${buttonState}`}
-              disabled={buttonState === "loading" || buttonState === "success"}
-            >
+            <button type="submit" className={`review-btn ${buttonState}`} disabled={buttonState === "loading" || buttonState === "success"}>
               {buttonState === "idle" && "Submit Review"}
-              {buttonState === "loading" && (
-                <div className="spinner-border text-light" role="status" />
-              )}
+              {buttonState === "loading" && <div className="spinner-border text-light" role="status" />}
               {buttonState === "success" && "✓ Submitted"}
             </button>
           </div>
@@ -454,23 +446,12 @@ export default function DisProductDetailsPage() {
         ) : (
           <ul className="list-group">
             {reviews.map((rev) => (
-              <li
-                key={rev._id || `${rev.username}-${rev.createdAt}`}
-                className="list-group-item"
-              >
+              <li key={rev._id || `${rev.username}-${rev.createdAt}`} className="list-group-item">
                 <div className="d-flex justify-content-between">
                   <strong>{rev.username}</strong>
-                  <div>
-                    {Array.from({ length: rev.rating }).map((_, i) => (
-                      <FaStar key={i} size={16} color="#ffc107" />
-                    ))}
-                  </div>
+                  <div>{Array.from({ length: rev.rating }).map((_, i) => <FaStar key={i} size={16} color="#ffc107" />)}</div>
                 </div>
-                <div className="text-muted small">
-                  {rev.createdAt
-                    ? new Date(rev.createdAt).toLocaleString()
-                    : ""}
-                </div>
+                <div className="text-muted small">{rev.createdAt ? new Date(rev.createdAt).toLocaleString() : ""}</div>
                 <div className="mt-1">{rev.comment}</div>
               </li>
             ))}
