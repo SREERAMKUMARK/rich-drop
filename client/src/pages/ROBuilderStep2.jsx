@@ -5,72 +5,102 @@ import { useNavigate } from "react-router-dom";
 import api from "../api";
 import { useBuilder } from "../BuilderContext";
 import socket, { ensureConnected } from "../socket";
+import makeUrl from "../utils/makeUrl";
 
 const DRAFT_KEY = "ro_builder_draft";
-const BASE_PRICE = 5999;
 const GST_PERCENT = 18;
 
+// Small helper to format currency
 function formatCurrency(n) {
   if (typeof n !== "number") n = Number(n || 0);
   return n.toLocaleString("en-IN", { maximumFractionDigits: 0 });
 }
 
+// Normalize product shape and ensure image urls are absolute via makeUrl()
 function normalizeProduct(p, opts = {}) {
+  const rawImages = Array.isArray(p.images) ? p.images : p.image ? [p.image] : [];
+  const images = rawImages.length
+    ? rawImages.map((u) => (u ? makeUrl(u) : "/placeholder.png")).filter(Boolean)
+    : ["/placeholder.png"];
+
   const normalized = {
     _id: p._id || p.id,
     name: p.name || p.title || "Untitled",
     description: p.description || "",
     price: Number(p.price || p.mrp || 0),
-    image: p.image || (Array.isArray(p.images) && p.images[0]) || null,
+    image: images[0] || "/placeholder.png",
+    images,
     raw: p,
-    // optional cache bust timestamp to force image refresh when updated via socket
+    // optional cacheBust to force reload when updated via socket
     cacheBust: opts.cacheBust || null,
   };
   return normalized;
 }
 
 /**
- * Strict Step-2 detector:
- * - Matches explicit step-2 markers (builder-step-2, builder step 2, "step 2", "ro builder — step 2")
- * - Does NOT match generic "ro builder" (that was causing Step-3 products to bleed in)
+ * Relaxed Step-2 detector
+ *
+ * Accepts products that explicitly mention "step 2", "builder-step-2", or have tags/categories
+ * that clearly target builder step 2. We keep it permissive enough so admin can mark items
+ * without an extremely rigid exact phrase.
  */
 function isStep2CategoryRaw(p) {
-  const combined = (
-    (p.category || "") +
-    " " +
-    (p.tags || "") +
-    " " +
-    (p.slug || "") +
-    " " +
-    (p.title || "") +
-    " " +
-    (p.name || "")
-  )
-    .toString()
-    .toLowerCase();
+  const joinField = (x) => (Array.isArray(x) ? x.join(" ") : x || "");
+  const combined =
+    `${p.category || ""} ${joinField(p.tags)} ${p.slug || ""} ${p.title || ""} ${p.name || ""}`
+      .toString()
+      .toLowerCase();
 
-  // quick helpers
-  const hasBuilderStep2Slug = combined.includes("builder-step-2");
-  const hasBuilderStep2Phrase = combined.includes("builder step 2");
-  const hasStep2Word = /\b(step\s*2|step-2)\b/.test(combined); // matches "step 2", "step-2"
-  const hasExactLabel =
-    combined.includes("ro builder — step 2") ||
-    combined.includes("ro builder - step 2") ||
-    combined.includes("ro builder step 2");
-  const categoryString = (p.category || "").toString().toLowerCase();
+  if (!combined) return false;
 
-  // require an explicit "step 2" indicator (slug/phrase/label). Do NOT match generic "ro builder".
-  return (
-    hasBuilderStep2Slug ||
-    hasBuilderStep2Phrase ||
-    hasExactLabel ||
-    hasStep2Word ||
-    // also accept if category explicitly contains the standard admin label
-    categoryString.includes("builder-step-2") ||
-    categoryString.includes("step 2") ||
-    categoryString.includes("ro builder — step 2") ||
-    categoryString.includes("ro builder - step 2")
-  );
+  // direct markers
+  if (combined.includes("builder-step-2")) return true;
+  if (combined.includes("builder step 2")) return true;
+  if (/\b(step[\s-]*2)\b/.test(combined)) return true; // matches "step 2" or "step-2"
+
+  // also accept admin labels that might be written as "ro builder — step 2"
+  if (combined.includes("ro builder") && combined.includes("step 2")) return true;
+
+  // fallback: some admins tag as "builder" + "step2" or "step-2" separately
+  if (combined.includes("builder") && combined.includes("step")) {
+    // ensure there's a "2" somewhere nearby
+    if (combined.includes("2") || combined.includes("two")) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Fetch helper: try admin and public endpoints in parallel and return the first usable dataset
+ * within timeoutMs. This speeds up load when one endpoint is slow.
+ */
+async function fetchProductsFast(timeoutMs = 6000) {
+  const adminPromise = api.get("/api/admin/products").catch(() => null);
+  const publicPromise = api.get("/api/products", { params: { limit: 500 } }).catch(() => null);
+
+  // use Promise.race but with timeout fallback
+  const timeout = new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs));
+  const first = await Promise.race([adminPromise, publicPromise, timeout]);
+
+  // prefer a usable first response
+  if (first && first.data) {
+    const data = first.data;
+    if (Array.isArray(data) && data.length) return data;
+    if (!Array.isArray(data) && data?.items && data.items.length) return data.items;
+  }
+
+  // otherwise wait for both to settle and prefer admin -> public -> empty
+  const [aSettled, pSettled] = await Promise.allSettled([adminPromise, publicPromise]);
+  const a = aSettled.status === "fulfilled" ? aSettled.value : null;
+  const p = pSettled.status === "fulfilled" ? pSettled.value : null;
+
+  if (a && Array.isArray(a.data) && a.data.length) return a.data;
+  if (p) {
+    const raw = p.data;
+    return Array.isArray(raw) ? raw : raw?.items || [];
+  }
+
+  return [];
 }
 
 export default function ROBuilderStep2() {
@@ -92,10 +122,7 @@ export default function ROBuilderStep2() {
   // Recover draft from localStorage if builder context is empty
   useEffect(() => {
     try {
-      if (
-        (!selections || !selections.stages) &&
-        typeof window !== "undefined"
-      ) {
+      if ((!selections || !selections.stages) && typeof window !== "undefined") {
         const raw = localStorage.getItem(DRAFT_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
@@ -112,57 +139,26 @@ export default function ROBuilderStep2() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Load admin products for step 2 (and attach realtime handlers)
+  // Load admin products for step 2 (fast strategy + realtime)
   useEffect(() => {
     let mounted = true;
     setLoadingAdminStep2(true);
 
     async function loadAdminStep2() {
       try {
-        let items = [];
-
-        // 1) prefer admin endpoint
-        try {
-          const adminRes = await api
-            .get("/api/admin/products")
-            .catch(() => null);
-          if (adminRes && Array.isArray(adminRes.data) && adminRes.data.length)
-            items = adminRes.data;
-        } catch (e) {}
-
-        // 2) fallback to public endpoint
-        if (!items.length) {
-          try {
-            const r = await api
-              .get("/api/products", { params: { limit: 500 } })
-              .catch(() => null);
-            if (r && r.data)
-              items = Array.isArray(r.data) ? r.data : r.data.items || [];
-          } catch (e) {}
-        }
-
-        // 3) final fallback fetch all
-        if (!items.length) {
-          try {
-            const allRes = await api.get("/api/products").catch(() => null);
-            const all =
-              allRes && allRes.data
-                ? Array.isArray(allRes.data)
-                  ? allRes.data
-                  : allRes.data.items || []
-                : [];
-            items = all;
-          } catch (e) {}
-        }
+        const items = await fetchProductsFast(6000);
 
         if (!mounted) return;
 
+        // filter for step-2 category and normalize images
         const filtered = (items || [])
-          .filter(isStep2CategoryRaw)
+          .filter((p) => isStep2CategoryRaw(p))
           .map((p) => normalizeProduct(p));
+
         if (mounted) setAdminStep2Products(filtered);
       } catch (err) {
         console.error("loadAdminStep2 failed", err);
+        if (mounted) setAdminStep2Products([]);
       } finally {
         if (mounted) setLoadingAdminStep2(false);
         if (mounted) setLoading(false);
@@ -171,11 +167,10 @@ export default function ROBuilderStep2() {
 
     loadAdminStep2();
 
-    // socket handlers
+    // socket handlers to keep list realtime (add/update/delete)
     const handleAdminChange = (payload) => {
       try {
         if (!payload) return;
-        // payload may be { action, product } or just product
         const product = payload.product || payload;
         const action = payload.action || payload.type || null;
         if (!product) return;
@@ -184,15 +179,13 @@ export default function ROBuilderStep2() {
         const normalized = normalizeProduct(product, { cacheBust: Date.now() });
 
         setAdminStep2Products((prev) => {
-          // removed / deleted
+          // removed or moved out of step2
           if (!inStep2 || action === "removed" || action === "deleted") {
             return prev.filter((x) => String(x._id) !== String(normalized._id));
           }
 
-          // if exists -> update
-          const found = prev.find(
-            (x) => String(x._id) === String(normalized._id)
-          );
+          // update existing
+          const found = prev.find((x) => String(x._id) === String(normalized._id));
           if (found) {
             return prev.map((x) =>
               String(x._id) === String(normalized._id) ? { ...normalized } : x
@@ -208,10 +201,8 @@ export default function ROBuilderStep2() {
     };
 
     const onCreated = (p) => handleAdminChange({ action: "added", product: p });
-    const onUpdated = (p) =>
-      handleAdminChange({ action: "updated", product: p });
-    const onDeleted = (p) =>
-      handleAdminChange({ action: "removed", product: p });
+    const onUpdated = (p) => handleAdminChange({ action: "updated", product: p });
+    const onDeleted = (p) => handleAdminChange({ action: "removed", product: p });
 
     try {
       if (socket && socket.on) {
@@ -276,10 +267,7 @@ export default function ROBuilderStep2() {
         const raw = localStorage.getItem(DRAFT_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (
-            parsed?.selections?.stages &&
-            typeof setSelection === "function"
-          ) {
+          if (parsed?.selections?.stages && typeof setSelection === "function") {
             setSelection("stages", parsed.selections.stages);
           }
         }
@@ -295,34 +283,27 @@ export default function ROBuilderStep2() {
 
   const selectedTechId = selections?.technology?.id;
 
+  // compute the customization total by summing selection prices (no base price)
   const customizationTotal = Object.values(selections || {}).reduce(
     (sum, s) => sum + (s?.price || 0),
     0
   );
-  const subtotal = BASE_PRICE + customizationTotal;
-  const gstAmount = Math.round((subtotal * GST_PERCENT) / 100);
+
+  // NOTE: base price removed — GST applied on selected customizations only
+  const gstAmount = Math.round((customizationTotal * GST_PERCENT) / 100);
 
   // helper to render image and append cacheBust if present
   const srcFor = (p) => {
-    const src =
-      p.image ||
-      (p.raw && p.raw.images && p.raw.images[0]) ||
-      "/placeholder.png";
+    const src = p.image || (p.raw && p.raw.images && p.raw.images[0]) || "/placeholder.png";
     if (!src) return "/placeholder.png";
-    // if src looks like absolute URL, keep as-is; if server-relative, keep as-is too.
-    // append cacheBust param if present to force reload when updated via socket
-    return p.cacheBust
-      ? `${src}${src.includes("?") ? "&" : "?"}v=${p.cacheBust}`
-      : src;
+    return p.cacheBust ? `${src}${src.includes("?") ? "&" : "?"}v=${p.cacheBust}` : src;
   };
 
   return (
     <div className="bg-light min-vh-100">
       <header className="bg-primary text-white text-center py-4 mb-4">
         <h2 className="fw-bold mb-1">Build Your RO — Step 2</h2>
-        <p className="mb-0 text-white-50">
-          Add additional technology (admin-managed)
-        </p>
+        <p className="mb-0 text-white-50">Add additional technology (admin-managed)</p>
       </header>
 
       <div className="container mb-5">
@@ -332,8 +313,7 @@ export default function ROBuilderStep2() {
               <div className="card-body">
                 <h4 className="fw-bold mb-2">Additional Technology</h4>
                 <p className="text-muted mb-4">
-                  Only admin items that are categorized as{" "}
-                  <strong>RO Builder — Step 2</strong> appear here.
+                  Only admin items that are categorized as <strong>RO Builder — Step 2</strong> appear here.
                 </p>
 
                 {loadingAdminStep2 ? (
@@ -341,9 +321,7 @@ export default function ROBuilderStep2() {
                     <div className="spinner-border text-primary" />
                   </div>
                 ) : adminStep2Products.length === 0 ? (
-                  <div className="text-muted">
-                    No add-ons published for builder-step-2.
-                  </div>
+                  <div className="text-muted">No add-ons published for builder-step-2.</div>
                 ) : (
                   <div className="row g-3">
                     {adminStep2Products.map((p) => {
@@ -352,9 +330,7 @@ export default function ROBuilderStep2() {
                         <div key={p._id} className="col-6 col-md-4 mb-2">
                           <div
                             className={`card h-100 border ${
-                              selected
-                                ? "border-primary bg-primary bg-opacity-10"
-                                : "border-light"
+                              selected ? "border-primary bg-primary bg-opacity-10" : "border-light"
                             }`}
                             style={{ cursor: "pointer" }}
                             onClick={() => selectTechnology(p)}
@@ -371,11 +347,7 @@ export default function ROBuilderStep2() {
                               <img
                                 src={srcFor(p)}
                                 alt={p.name}
-                                style={{
-                                  width: "100%",
-                                  height: "100%",
-                                  objectFit: "cover",
-                                }}
+                                style={{ width: "100%", height: "100%", objectFit: "cover" }}
                                 onError={(e) => {
                                   e.currentTarget.onerror = null;
                                   e.currentTarget.src = "/placeholder.png";
@@ -384,23 +356,14 @@ export default function ROBuilderStep2() {
                             </div>
 
                             <div className="card-body p-3">
-                              <h6 className="mb-1" style={{ fontSize: 14 }}>
-                                {p.name}
-                              </h6>
-                              <div
-                                className="small text-muted"
-                                style={{ fontSize: 12 }}
-                              >
+                              <h6 className="mb-1" style={{ fontSize: 14 }}>{p.name}</h6>
+                              <div className="small text-muted" style={{ fontSize: 12 }}>
                                 {(p.description || "").slice(0, 80)}
                               </div>
 
                               <div className="d-flex justify-content-between align-items-center mt-3">
-                                <div className="fw-bold text-primary">
-                                  ₹ {formatCurrency(p.price || 0)}
-                                </div>
-                                <div className="small text-muted">
-                                  {selected ? "Selected" : ""}
-                                </div>
+                                <div className="fw-bold text-primary">₹ {formatCurrency(p.price || 0)}</div>
+                                <div className="small text-muted">{selected ? "Selected" : ""}</div>
                               </div>
                             </div>
                           </div>
@@ -413,13 +376,9 @@ export default function ROBuilderStep2() {
             </div>
 
             <div className="d-flex justify-content-between">
-              <button className="btn btn-outline-secondary" onClick={goBack}>
-                Back (Step 1)
-              </button>
+              <button className="btn btn-outline-secondary" onClick={goBack}>Back (Step 1)</button>
               <div>
-                <button className="btn btn-primary" onClick={goNext}>
-                  Next Step
-                </button>
+                <button className="btn btn-primary" onClick={goNext}>Next Step</button>
               </div>
             </div>
           </div>
@@ -433,9 +392,7 @@ export default function ROBuilderStep2() {
                   <p className="text-muted mb-1 small">Base</p>
                   <p className="mb-0">
                     {selections?.stages?.name || (
-                      <span className="text-secondary fst-italic">
-                        Not selected
-                      </span>
+                      <span className="text-secondary fst-italic">Not selected</span>
                     )}
                   </p>
                 </div>
@@ -444,34 +401,24 @@ export default function ROBuilderStep2() {
                   <p className="text-muted mb-1 small">Technology</p>
                   <p className="mb-0">
                     {selections?.technology?.name || (
-                      <span className="text-secondary fst-italic">
-                        Not selected
-                      </span>
+                      <span className="text-secondary fst-italic">Not selected</span>
                     )}
                   </p>
                 </div>
 
                 <div className="border-top pt-3 small">
-                  <div className="d-flex justify-content-between">
-                    <span className="text-muted">Base Price</span>
-                    <span>₹{formatCurrency(BASE_PRICE)}</span>
-                  </div>
+                  {/* Base Price row removed per request */}
                   <div className="d-flex justify-content-between">
                     <span className="text-muted">Customizations</span>
-                    <span className="text-primary">
-                      +₹{formatCurrency(customizationTotal)}
-                    </span>
+                    <span className="text-primary">+₹{formatCurrency(customizationTotal)}</span>
                   </div>
                   <div className="d-flex justify-content-between">
-                    <span className="text-muted">GST (18%)</span>
+                    <span className="text-muted">GST ({GST_PERCENT}%)</span>
                     <span>₹{formatCurrency(gstAmount)}</span>
                   </div>
 
                   <div className="mt-3">
-                    <button
-                      className="btn btn-outline-success w-100"
-                      onClick={() => navigate("/builder/step/3")}
-                    >
+                    <button className="btn btn-outline-success w-100" onClick={() => navigate("/builder/step/3")}>
                       Proceed to Pump & Review
                     </button>
                   </div>
@@ -480,7 +427,7 @@ export default function ROBuilderStep2() {
             </div>
           </div>
         </div>
-      </div>
+      </div>  
     </div>
   );
 }
