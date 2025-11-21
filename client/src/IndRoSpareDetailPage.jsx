@@ -48,13 +48,13 @@ export default function IndRoSpareDetailPage() {
       setLoading(true);
       setLoadingError(null);
 
-      // 1) Try direct id route first using shared api instance
+      // 1) Try direct id route first using shared api
       try {
         const res = await api.get(`/api/products/id/${id}`);
-        const p = res?.data;
+        const p = res.data;
         if (!mounted) return;
         if (p) {
-          // normalize images with shared makeUrl
+          // normalize images using shared makeUrl
           if (Array.isArray(p.images)) p.images = p.images.map((u) => makeUrl(u));
           if (p.image) p.image = makeUrl(p.image);
           // defensive fields
@@ -64,13 +64,12 @@ export default function IndRoSpareDetailPage() {
           setLoading(false);
           return;
         }
-        // if no product returned, continue to fallback
+        // if server returned falsy, fallthrough to fallback
       } catch (err) {
-        // If server returned 404 or other, we'll try fallback. But log for debugging.
-        console.warn("api /id fetch failed (will fallback):", err?.response?.status || err.message);
+        // fallthrough to fallback attempt below
       }
 
-      // 2) Fallback: fetch /api/products (shared api) and try to find the product by several heuristics
+      // 2) Fallback: fetch /api/products and try to find the product by several heuristics
       try {
         const allRes = await api.get("/api/products");
         const list = Array.isArray(allRes.data) ? allRes.data : allRes.data?.items || [];
@@ -83,9 +82,8 @@ export default function IndRoSpareDetailPage() {
               String(x.id) === String(id) ||
               (typeof x.id === "number" && String(x.id) === String(id))
           ) ||
-          // sometimes route uses slug or handle
           list.find((x) => {
-            const candidate = (x.slug || x.handle || x.categorySlug || "").toString().toLowerCase();
+            const candidate = (x.slug || x.categorySlug || x.handle || "").toString().toLowerCase();
             return candidate === String(id).toLowerCase();
           }) ||
           null;
@@ -201,7 +199,10 @@ export default function IndRoSpareDetailPage() {
       <div className="bg-white shadow-sm py-3 sticky-top">
         <div className="container d-flex justify-content-between align-items-center">
           <div>
-            <button className="btn btn-link text-decoration-none" onClick={() => navigate(-1)}>
+            <button
+              className="btn btn-link text-decoration-none"
+              onClick={() => navigate(-1)}
+            >
               <FaChevronLeft /> Back
             </button>
           </div>
