@@ -3,6 +3,7 @@ import "bootstrap/dist/css/bootstrap.min.css";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../api";
+import makeUrl from "../utils/makeUrl"; // <-- normalize image URLs
 import { useBuilder } from "../BuilderContext";
 import { ensureConnected } from "../socket";
 
@@ -65,19 +66,15 @@ export default function ROBuilder() {
         setLoadingDomProducts(true);
         let items = [];
 
-        // 1️⃣ Try admin endpoint first
+        // 1️⃣ Try admin endpoint first (use central api so baseURL is correct in prod)
         try {
-          const adminRes = await api
-            .get("/api/admin/products")
-            .catch(() => null);
-          if (
-            adminRes &&
-            Array.isArray(adminRes.data) &&
-            adminRes.data.length
-          ) {
+          const adminRes = await api.get("/api/admin/products").catch(() => null);
+          if (adminRes && Array.isArray(adminRes.data) && adminRes.data.length) {
             items = adminRes.data;
           }
-        } catch {}
+        } catch (e) {
+          // ignore and fallback
+        }
 
         // 2️⃣ Fallback to public endpoint
         if (!items.length) {
@@ -85,7 +82,9 @@ export default function ROBuilder() {
             const r = await api.get("/api/products").catch(() => null);
             const raw = r?.data;
             items = Array.isArray(raw) ? raw : raw?.items || [];
-          } catch {}
+          } catch (e) {
+            // ignore, handled below
+          }
         }
 
         if (!mounted) return;
@@ -94,14 +93,18 @@ export default function ROBuilder() {
         const filtered = (items || []).filter((p) => {
           const cat = (p.category || "").toString().toLowerCase();
           const name = (p.name || p.title || "").toString().toLowerCase();
-          const tags = (p.tags || "").toString().toLowerCase();
+          const tags = (Array.isArray(p.tags) ? p.tags.join(" ") : (p.tags || "")).toString().toLowerCase();
 
           const isDomesticSystem =
             cat.includes("domestic ro system") ||
             cat.includes("domestic-ro system") ||
             cat.includes("domesticro system") ||
             name.includes("domestic ro system") ||
-            tags.includes("domestic ro system");
+            tags.includes("domestic ro system") ||
+            // some DBs use "domestic-ro" slug style in category column
+            cat.includes("domestic-ro") ||
+            name.includes("domestic-ro") ||
+            tags.includes("domestic-ro");
 
           const isSpare =
             cat.includes("spare") ||
@@ -111,16 +114,28 @@ export default function ROBuilder() {
           return isDomesticSystem && !isSpare;
         });
 
-        setDomProducts(
-          filtered.map((p) => ({
+        // Map products and normalize images using makeUrl()
+        const mapped = filtered.map((p) => {
+          const rawImage =
+            p.image ||
+            (Array.isArray(p.images) && p.images[0]) ||
+            // if raw has images array as strings or objects, try to safely extract
+            (p.raw && Array.isArray(p.raw.images) && p.raw.images[0]) ||
+            null;
+
+          const resolved = rawImage ? makeUrl(rawImage) : "/placeholder.png";
+
+          return {
             _id: p._id || p.id,
             name: p.name || p.title,
             description: p.description || "",
             price: Number(p.price || p.mrp || 0),
-            image: p.image || (Array.isArray(p.images) && p.images[0]) || null,
+            image: resolved,
             raw: p,
-          }))
-        );
+          };
+        });
+
+        setDomProducts(mapped);
       } catch (err) {
         console.error("load dom products failed", err);
         if (mounted) setError("Failed to load products.");
@@ -135,7 +150,7 @@ export default function ROBuilder() {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [setSelection]);
 
   // Select base model
   const handleSelect = (model) => {
@@ -230,11 +245,7 @@ export default function ROBuilder() {
                               }}
                             >
                               <img
-                                src={
-                                  p.image ||
-                                  (p.raw && p.raw.images && p.raw.images[0]) ||
-                                  "/placeholder.png"
-                                }
+                                src={p.image || "/placeholder.png"}
                                 alt={p.name}
                                 style={{
                                   width: "100%",
