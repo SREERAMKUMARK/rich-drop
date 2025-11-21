@@ -15,23 +15,32 @@ import { useCart } from "./CartContext";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3001";
 
+/**
+ * makeUrl - normalize server image references into usable absolute URLs.
+ * Keeps behavior identical to other detail pages: return placeholder when missing,
+ * preserve absolute URLs, and prefix API_BASE for paths like "/uploads/..." or bare names.
+ */
 function makeUrl(u) {
   if (!u) return "/placeholder.png";
-  if (/^https?:\/\//i.test(u)) return u;
-  if (u.startsWith("/")) return `${API_BASE.replace(/\/$/, "")}${u}`;
-  return `${API_BASE.replace(/\/$/, "")}/${u.replace(/^\/+/, "")}`;
+  const s = String(u).trim();
+  if (/^data:/i.test(s)) return s;
+  if (/^(https?:)?\/\//i.test(s)) {
+    if (s.startsWith("//")) return `${window.location.protocol}${s}`;
+    return s;
+  }
+  if (s.startsWith("/")) return `${API_BASE.replace(/\/$/, "")}${s}`;
+  return `${API_BASE.replace(/\/$/, "")}/${s.replace(/^\/+/, "")}`;
 }
 
 export default function IndRoSpareDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
 
-  // get cart context safely
+  // safe cart context usage (not changing UI)
   let cartCtx = null;
   try {
     cartCtx = useCart();
   } catch (err) {
-    // if useCart can't be called for some reason, leave null
     console.warn("useCart not available:", err);
   }
   const addToCartFn =
@@ -48,31 +57,88 @@ export default function IndRoSpareDetailPage() {
   const [adding, setAdding] = useState(false);
   const [addedToast, setAddedToast] = useState(false);
 
-  // refs for imagination (you may have fly-to-cart elsewhere)
   const imgRef = useRef(null);
 
   useEffect(() => {
+    let mounted = true;
+
     const load = async () => {
       setLoading(true);
       setLoadingError(null);
+
+      // 1) Try direct id route first
       try {
         const res = await axios.get(`${API_BASE}/api/products/id/${id}`);
         const p = res.data;
+        if (!mounted) return;
         if (p) {
-          if (Array.isArray(p.images))
-            p.images = p.images.map((u) => makeUrl(u));
+          // normalize images
+          if (Array.isArray(p.images)) p.images = p.images.map((u) => makeUrl(u));
           if (p.image) p.image = makeUrl(p.image);
+          // defensive fields
+          p.price = typeof p.price !== "undefined" ? p.price : p.mrp ?? 0;
+          p.stock = typeof p.stock !== "undefined" ? p.stock : 0;
+          setProduct(p);
+          setLoading(false);
+          return;
         }
-        setProduct(p);
+        // if no product returned, continue to fallback
       } catch (err) {
-        console.error("Failed to load product:", err);
-        setLoadingError("Failed to load product");
+        // fallthrough to fallback attempt below
+      }
+
+      // 2) Fallback: fetch /api/products and try to find the product by several heuristics
+      try {
+        const allRes = await axios.get(`${API_BASE}/api/products`);
+        const list = Array.isArray(allRes.data) ? allRes.data : allRes.data?.items || [];
+
+        // tolerant finder: check _id, id, numeric id, or slug-like fields
+        const found =
+          list.find(
+            (x) =>
+              String(x._id) === String(id) ||
+              String(x.id) === String(id) ||
+              // numeric id stored as number vs string
+              (typeof x.id === "number" && String(x.id) === String(id))
+          ) ||
+          // sometimes slug or name used in route; try matching slug-ish value
+          list.find((x) => {
+            const candidate = (x.slug || x.categorySlug || x.handle || "").toString().toLowerCase();
+            return candidate === String(id).toLowerCase();
+          }) ||
+          null;
+
+        if (!mounted) return;
+
+        if (found) {
+          const p = { ...found };
+          if (Array.isArray(p.images)) p.images = p.images.map((u) => makeUrl(u));
+          if (p.image) p.image = makeUrl(p.image);
+          p.price = typeof p.price !== "undefined" ? p.price : p.mrp ?? 0;
+          p.stock = typeof p.stock !== "undefined" ? p.stock : 0;
+          setProduct(p);
+          setLoading(false);
+          return;
+        }
+
+        // not found
         setProduct(null);
+        setLoadingError(null);
+      } catch (err) {
+        console.error("IndRoSpareDetail fetch fallback failed", err);
+        if (!mounted) return;
+        setProduct(null);
+        setLoadingError("Failed to load product");
       } finally {
-        setLoading(false);
+        if (mounted) setLoading(false);
       }
     };
+
     load();
+
+    return () => {
+      mounted = false;
+    };
   }, [id]);
 
   const handleAdd = async () => {
@@ -80,29 +146,22 @@ export default function IndRoSpareDetailPage() {
     if (adding) return;
     setAdding(true);
 
-    // Build a normalized product payload for cart
     const payload = {
       ...(product || {}),
-      // ensure consistent id property
       id: product._id || product.id,
       quantity: Number(qty) || 1,
     };
 
     try {
       if (addToCartFn) {
-        // If cart context exists, use it
         await addToCartFn(payload);
       } else {
-        // Fallback: store in localStorage cart (simple fallback for dev)
+        // fallback to localStorage cart (safe dev fallback)
         const raw = localStorage.getItem("cart_v1");
         const existing = raw ? JSON.parse(raw) : [];
-        // if same id exists, increase quantity
-        const idx = existing.findIndex(
-          (it) => String(it.id) === String(payload.id)
-        );
+        const idx = existing.findIndex((it) => String(it.id) === String(payload.id));
         if (idx >= 0) {
-          existing[idx].quantity =
-            (Number(existing[idx].quantity) || 0) + payload.quantity;
+          existing[idx].quantity = (Number(existing[idx].quantity) || 0) + payload.quantity;
         } else {
           existing.push(payload);
         }
@@ -110,15 +169,13 @@ export default function IndRoSpareDetailPage() {
         console.info("Added to localStorage fallback cart:", payload);
       }
 
-      // show success toast briefly
       setAddedToast(true);
       setTimeout(() => setAddedToast(false), 1400);
 
-      // optional: navigate to cart after a small delay so user sees toast
+      // navigate to cart after short delay so user sees toast
       setTimeout(() => navigate("/cart"), 600);
     } catch (err) {
       console.error("addToCart failed", err);
-      // show user-friendly feedback; you can replace with your toast system
       alert("Failed to add to cart. See console for details.");
     } finally {
       setAdding(false);
@@ -149,6 +206,16 @@ export default function IndRoSpareDetailPage() {
     );
   }
 
+  // prepare images and rating safely (do not change layout/design)
+  const images =
+    Array.isArray(product.images) && product.images.length
+      ? product.images
+      : product.image
+      ? [product.image]
+      : [];
+
+  const rating = Number(product.rating || product.avgRating || 4);
+
   return (
     <div style={{ background: "#f8f9fa", minHeight: "100vh" }}>
       <div className="bg-white shadow-sm py-3 sticky-top">
@@ -177,11 +244,7 @@ export default function IndRoSpareDetailPage() {
               <div className="card border-0 shadow-sm rounded-4">
                 <img
                   ref={imgRef}
-                  src={
-                    (product.images && product.images[0]) ||
-                    product.image ||
-                    "/placeholder.png"
-                  }
+                  src={images[0] || "/placeholder.png"}
                   className="card-img-top rounded-top-4"
                   alt={product.name}
                   onError={(e) => {
@@ -197,14 +260,12 @@ export default function IndRoSpareDetailPage() {
                       <FaStar
                         key={i}
                         className={`me-1 ${
-                          i < Math.floor(product.rating || 4)
-                            ? "text-warning"
-                            : "text-secondary"
+                          i < Math.floor(rating) ? "text-warning" : "text-secondary"
                         }`}
                       />
                     ))}
                     <small className="text-muted ms-2">
-                      {(product.rating || 4).toFixed(1)}
+                      {rating.toFixed(1)}
                     </small>
                   </div>
                 </div>
