@@ -1,52 +1,10 @@
 // client/src/IndustrialSparesPage.jsx
-import axios from "axios";
+import api from "./api";
 import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { FaStar } from "react-icons/fa";
 import { Link, useNavigate } from "react-router-dom";
-import makeUrl from "./utils/makeUrl"; // use shared util for robust URL building
-
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3001";
-const CATEGORY_SLUG = "industrial-spares";
-
-/* slugify helper */
-function slugify(txt = "") {
-  return String(txt || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s_]+/g, "-")
-    .replace(/[^a-z0-9-]/g, "")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
-}
-
-/* tolerant category matcher: checks category string, categorySlug, tags, name/description fallback */
-function matchesCategory(product, slug = CATEGORY_SLUG) {
-  if (!product) return false;
-  const s = slugify(slug);
-
-  // check common fields
-  const cat = product.category || product.categorySlug || product.category_name || "";
-  if (typeof cat === "string" && cat.length) {
-    if (slugify(cat) === s) return true;
-    const lower = cat.toLowerCase();
-    // loose match: contains industrial and spares/parts
-    if (lower.includes("industrial") && (lower.includes("spare") || lower.includes("part") || lower.includes("spares"))) return true;
-  }
-
-  // tags
-  if (Array.isArray(product.tags) && product.tags.some((t) => slugify(t) === s)) return true;
-
-  // fallback: check name/description for hints
-  const name = (product.name || "").toLowerCase();
-  const desc = (product.description || "").toLowerCase();
-  if ((name.includes("industrial") && (name.includes("spare") || name.includes("part") || name.includes("spares"))) ||
-      (desc.includes("industrial") && (desc.includes("spare") || desc.includes("part") || desc.includes("spares")))) {
-    return true;
-  }
-
-  return false;
-}
+import makeUrl from "./utils/makeUrl";
 
 export default function IndustrialSparesPage() {
   const navigate = useNavigate();
@@ -58,29 +16,17 @@ export default function IndustrialSparesPage() {
     setLoading(true);
     setServerError(null);
     try {
-      // 1) try the category slug endpoint first (fast when server supports it)
-      const res = await axios.get(`${API_BASE}/api/products/${CATEGORY_SLUG}`);
-      const data = res.data;
-      let list = Array.isArray(data) ? data : data?.items || [];
+      // Use the server category slug route (keeps parity with other category pages)
+      const res = await api.get("/api/products/industrial-spares");
+      const data = res?.data;
+      const list = Array.isArray(data) ? data : data?.items || [];
 
-      // 2) fallback: if the endpoint returned empty, fetch all and filter client-side
-      if (!list || list.length === 0) {
-        try {
-          const allRes = await axios.get(`${API_BASE}/api/products`);
-          const all = Array.isArray(allRes.data) ? allRes.data : allRes.data?.items || [];
-          list = all.filter((p) => matchesCategory(p, CATEGORY_SLUG));
-        } catch (err) {
-          // ignore — we'll handle below
-          list = [];
-        }
-      }
-
-      // Normalize image fields into absolute URLs using makeUrl
-      const normalized = (list || []).map((p) => {
+      // Normalize images into absolute urls using shared makeUrl utility
+      const normalized = list.map((p) => {
         const cp = { ...p };
         if (Array.isArray(cp.images)) cp.images = cp.images.map((u) => (u ? makeUrl(u) : "/placeholder.png"));
         if (cp.image) cp.image = makeUrl(cp.image);
-        // defensive fields
+        // defensive fallbacks to keep UI stable
         cp.price = typeof cp.price !== "undefined" ? cp.price : cp.mrp ?? 0;
         cp.stock = typeof cp.stock !== "undefined" ? cp.stock : 0;
         return cp;
@@ -106,10 +52,7 @@ export default function IndustrialSparesPage() {
       <div className="bg-white shadow-sm py-3 sticky-top">
         <div className="container d-flex justify-content-between align-items-center">
           <h2 className="fw-bold text-primary m-0">⚙️ Industrial RO Spares</h2>
-          <Link
-            to="/dashboard"
-            className="btn btn-outline-primary rounded-pill"
-          >
+          <Link to="/dashboard" className="btn btn-outline-primary rounded-pill">
             Back to Dashboard
           </Link>
         </div>
@@ -154,9 +97,7 @@ export default function IndustrialSparesPage() {
                     src={
                       product.image ||
                       (product.images && product.images[0]) ||
-                      `https://source.unsplash.com/400x400/?industrial,part&sig=${
-                        product._id || product.id
-                      }`
+                      `https://source.unsplash.com/400x400/?industrial,part&sig=${product._id || product.id}`
                     }
                     className="card-img-top rounded-top-4"
                     alt={product.name}
@@ -165,15 +106,11 @@ export default function IndustrialSparesPage() {
                       e.currentTarget.onerror = null;
                       e.currentTarget.src = "/placeholder.png";
                     }}
-                    onClick={() =>
-                      navigate(`/indrospare/${product._id || product.id}`)
-                    }
+                    onClick={() => navigate(`/indrospare/${product._id || product.id}`)}
                   />
                   <div
                     className="card-body d-flex flex-column"
-                    onClick={() =>
-                      navigate(`/indrospare/${product._id || product.id}`)
-                    }
+                    onClick={() => navigate(`/indrospare/${product._id || product.id}`)}
                   >
                     <h6 className="fw-bold">{product.name}</h6>
 
@@ -182,25 +119,16 @@ export default function IndustrialSparesPage() {
                         <FaStar
                           key={i}
                           className={`me-1 ${
-                            i < Math.floor(product.rating || 4)
-                              ? "text-warning"
-                              : "text-secondary"
+                            i < Math.floor(product.rating || 4) ? "text-warning" : "text-secondary"
                           }`}
                         />
                       ))}
-                      <small className="text-muted ms-1">
-                        {(product.rating || 4).toFixed(1)}
-                      </small>
+                      <small className="text-muted ms-1">{(product.rating || 4).toFixed(1)}</small>
                     </div>
 
-                    <p className="fw-bold fs-5 text-primary">
-                      ₹ {product.price || product.mrp || 0}
-                    </p>
+                    <p className="fw-bold fs-5 text-primary">₹ {product.price || product.mrp || 0}</p>
 
-                    <Link
-                      to={`/indrospare/${product._id || product.id}`}
-                      className="stretched-link"
-                    />
+                    <Link to={`/indrospare/${product._id || product.id}`} className="stretched-link" />
                   </div>
                 </div>
               </motion.div>
