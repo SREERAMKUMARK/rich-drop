@@ -28,8 +28,8 @@ function makeUrl(u) {
     if (s.startsWith("//")) return `${window.location.protocol}${s}`;
     return s;
   }
-  if (s.startsWith("/")) return `${API_BASE.replace(/\/$/, "")}${s}`;
-  return `${API_BASE.replace(/\/$/, "")}/${s.replace(/^\/+/, "")}`;
+  if (s.startsWith("/")) return `${API_BASE.replace(/\/+$/, "")}${s}`;
+  return `${API_BASE.replace(/\/+$/, "")}/${s.replace(/^\/+/, "")}`;
 }
 
 export default function IndRoSpareDetailPage() {
@@ -264,9 +264,7 @@ export default function IndRoSpareDetailPage() {
                         }`}
                       />
                     ))}
-                    <small className="text-muted ms-2">
-                      {rating.toFixed(1)}
-                    </small>
+                    <small className="text-muted ms-2">{rating.toFixed(1)}</small>
                   </div>
                 </div>
               </div>
@@ -315,9 +313,7 @@ export default function IndRoSpareDetailPage() {
 
             <div className="col-md-6">
               <div className="card border-0 shadow-sm rounded-4 p-4 h-100">
-                <h4 className="fw-bold">
-                  ₹ {product.price || product.mrp || 0}
-                </h4>
+                <h4 className="fw-bold">₹ {product.price || product.mrp || 0}</h4>
                 <p className="text-muted">Inclusive of applicable taxes</p>
 
                 <div className="d-flex align-items-center mb-3">
@@ -372,9 +368,7 @@ export default function IndRoSpareDetailPage() {
 
                 <div className="mt-4 text-muted small">
                   <p className="mb-1">SKU: {product._id || product.id}</p>
-                  <p className="mb-0">
-                    Category: {product.category || "Industrial Spares"}
-                  </p>
+                  <p className="mb-0">Category: {product.category || "Industrial Spares"}</p>
                 </div>
               </div>
             </div>
