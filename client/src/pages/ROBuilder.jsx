@@ -3,13 +3,13 @@ import "bootstrap/dist/css/bootstrap.min.css";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../api";
-import makeUrl from "../utils/makeUrl"; // <-- normalize image URLs
+import makeUrl from "../utils/makeUrl"; // normalize image URLs
 import { useBuilder } from "../BuilderContext";
 import { ensureConnected } from "../socket";
 
-const DRAFT_KEY = "ro_builder_draft";
-const BASE_PRICE = 5999;
 const GST_PERCENT = 18;
+const CACHE_KEY = "robuilder_dom_products_v1";
+const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
 function formatCurrency(n) {
   if (typeof n !== "number") n = Number(n || 0);
@@ -36,7 +36,7 @@ export default function ROBuilder() {
   // Load draft
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(DRAFT_KEY);
+      const raw = localStorage.getItem("ro_builder_draft");
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed?.selections) {
@@ -47,84 +47,100 @@ export default function ROBuilder() {
         }
       }
     } catch {}
-  }, []);
+  }, [setSelection]);
 
   // Persist draft
   useEffect(() => {
     try {
       const payload = { selections, timestamp: Date.now() };
-      localStorage.setItem(DRAFT_KEY, JSON.stringify(payload));
+      localStorage.setItem("ro_builder_draft", JSON.stringify(payload));
     } catch {}
   }, [selections]);
 
-  // ✅ Load only “Domestic RO System” admin-added products (not spares)
+  // Fast, cached load for Domestic RO System products only
   useEffect(() => {
     let mounted = true;
+
     async function load() {
       setLoading(true);
-      try {
-        setLoadingDomProducts(true);
-        let items = [];
+      setLoadingDomProducts(true);
+      setError(null);
 
-        // 1️⃣ Try admin endpoint first (use central api so baseURL is correct in prod)
+      try {
+        // 1) Check session cache (short TTL)
         try {
-          const adminRes = await api.get("/api/admin/products").catch(() => null);
-          if (adminRes && Array.isArray(adminRes.data) && adminRes.data.length) {
-            items = adminRes.data;
+          const raw = sessionStorage.getItem(CACHE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed?.ts && Date.now() - parsed.ts < CACHE_TTL_MS && Array.isArray(parsed.items)) {
+              setDomProducts(parsed.items);
+              if (mounted) {
+                setLoading(false);
+                setLoadingDomProducts(false);
+              }
+              return;
+            }
           }
         } catch (e) {
-          // ignore and fallback
+          // ignore cache errors
         }
 
-        // 2️⃣ Fallback to public endpoint
+        // 2) Primary: ask server for category filtered list (much lighter than full catalog)
+        // Use limit to avoid huge payloads — 100 should be plenty for builder options
+        let items = [];
+        try {
+          const res = await api.get("/api/products", {
+            params: { category: "domestic-ro", limit: 100 },
+          });
+          const data = res?.data;
+          items = Array.isArray(data) ? data : data?.items || [];
+        } catch (e) {
+          // If category route fails, we'll try the admin fallback below
+          items = [];
+        }
+
+        // 3) Admin fallback if public route returns nothing
         if (!items.length) {
           try {
-            const r = await api.get("/api/products").catch(() => null);
-            const raw = r?.data;
-            items = Array.isArray(raw) ? raw : raw?.items || [];
+            const adminRes = await api.get("/api/admin/products");
+            const adminItems = adminRes?.data;
+            items = Array.isArray(adminItems) ? adminItems : items;
           } catch (e) {
-            // ignore, handled below
+            // ignore - we'll use whatever we have
           }
         }
 
         if (!mounted) return;
 
-        // ✅ Only include “Domestic RO System” (not Spares)
+        // Filter reliably for Domestic RO System (tolerant matching)
         const filtered = (items || []).filter((p) => {
           const cat = (p.category || "").toString().toLowerCase();
           const name = (p.name || p.title || "").toString().toLowerCase();
-          const tags = (Array.isArray(p.tags) ? p.tags.join(" ") : (p.tags || "")).toString().toLowerCase();
+          const tags =
+            Array.isArray(p.tags) ? p.tags.join(" ").toLowerCase() : (p.tags || "").toString().toLowerCase();
 
           const isDomesticSystem =
             cat.includes("domestic ro system") ||
-            cat.includes("domestic-ro system") ||
-            cat.includes("domesticro system") ||
+            cat.includes("domestic-ro") ||
             name.includes("domestic ro system") ||
             tags.includes("domestic ro system") ||
-            // some DBs use "domestic-ro" slug style in category column
-            cat.includes("domestic-ro") ||
             name.includes("domestic-ro") ||
             tags.includes("domestic-ro");
 
           const isSpare =
-            cat.includes("spare") ||
-            name.includes("spare") ||
-            tags.includes("spare");
+            cat.includes("spare") || name.includes("spare") || tags.includes("spare");
 
           return isDomesticSystem && !isSpare;
         });
 
-        // Map products and normalize images using makeUrl()
+        // Map and normalize images using makeUrl() and ensure small payload shape for UI
         const mapped = filtered.map((p) => {
-          const rawImage =
+          const rawImg =
             p.image ||
             (Array.isArray(p.images) && p.images[0]) ||
-            // if raw has images array as strings or objects, try to safely extract
             (p.raw && Array.isArray(p.raw.images) && p.raw.images[0]) ||
             null;
-
-          const resolved = rawImage ? makeUrl(rawImage) : "/placeholder.png";
-
+          const resolved = rawImg ? makeUrl(rawImg) : "/placeholder.png";
           return {
             _id: p._id || p.id,
             name: p.name || p.title,
@@ -136,6 +152,13 @@ export default function ROBuilder() {
         });
 
         setDomProducts(mapped);
+
+        // store in session cache
+        try {
+          sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), items: mapped }));
+        } catch (e) {
+          // ignore sessionStorage errors
+        }
       } catch (err) {
         console.error("load dom products failed", err);
         if (mounted) setError("Failed to load products.");
@@ -146,7 +169,9 @@ export default function ROBuilder() {
         }
       }
     }
+
     load();
+
     return () => {
       mounted = false;
     };
@@ -186,11 +211,11 @@ export default function ROBuilder() {
     );
   }
 
+  // NOTE: base price removed — total is selected.price + GST on selected.price
   const selected = selections.stages;
   const customizationTotal = selected?.price || 0;
-  const subtotal = BASE_PRICE + customizationTotal;
-  const gstAmount = Math.round((subtotal * GST_PERCENT) / 100);
-  const totalPrice = subtotal + gstAmount;
+  const gstAmount = Math.round((customizationTotal * GST_PERCENT) / 100);
+  const totalPrice = customizationTotal + gstAmount;
 
   return (
     <div className="bg-light min-vh-100">
@@ -208,8 +233,7 @@ export default function ROBuilder() {
               <div className="card-body">
                 <h4 className="fw-bold mb-2">Choose base model</h4>
                 <p className="text-muted mb-4">
-                  Select a <strong>Domestic RO System</strong> to start
-                  customizing.
+                  Select a <strong>Domestic RO System</strong> to start customizing.
                 </p>
 
                 {loadingDomProducts ? (
@@ -217,9 +241,7 @@ export default function ROBuilder() {
                     <div className="spinner-border text-primary" />
                   </div>
                 ) : domProducts.length === 0 ? (
-                  <div className="text-muted">
-                    No Domestic RO System models found.
-                  </div>
+                  <div className="text-muted">No Domestic RO System models found.</div>
                 ) : (
                   <div className="row g-3">
                     {domProducts.map((p) => {
@@ -228,9 +250,7 @@ export default function ROBuilder() {
                         <div key={p._id} className="col-6 col-md-4 mb-2">
                           <div
                             className={`card h-100 border ${
-                              isSelected
-                                ? "border-primary bg-primary bg-opacity-10"
-                                : "border-light"
+                              isSelected ? "border-primary bg-primary bg-opacity-10" : "border-light"
                             }`}
                             style={{ cursor: "pointer" }}
                             onClick={() => handleSelect(p)}
@@ -247,6 +267,7 @@ export default function ROBuilder() {
                               <img
                                 src={p.image || "/placeholder.png"}
                                 alt={p.name}
+                                loading="lazy"
                                 style={{
                                   width: "100%",
                                   height: "100%",
@@ -258,19 +279,15 @@ export default function ROBuilder() {
                                 }}
                               />
                             </div>
+
                             <div className="card-body p-3">
                               <h6 className="mb-1" style={{ fontSize: 14 }}>
                                 {p.name}
                               </h6>
-                              <div
-                                className="small text-muted"
-                                style={{ fontSize: 12 }}
-                              >
+                              <div className="small text-muted" style={{ fontSize: 12 }}>
                                 {(p.description || "").slice(0, 80)}
                               </div>
-                              <div className="fw-bold text-primary mt-2">
-                                ₹ {formatCurrency(p.price)}
-                              </div>
+                              <div className="fw-bold text-primary mt-2">₹ {formatCurrency(p.price)}</div>
                             </div>
                           </div>
                         </div>
@@ -282,9 +299,7 @@ export default function ROBuilder() {
             </div>
 
             <div className="d-flex" style={{ gap: 8 }}>
-              <button className="btn btn-primary" onClick={goNext}>
-                Next Step
-              </button>
+              <button className="btn btn-primary" onClick={goNext}>Next Step</button>
             </div>
           </div>
 
@@ -294,35 +309,17 @@ export default function ROBuilder() {
                 <h5 className="fw-bold mb-3">Configuration Summary</h5>
 
                 <div className="border-bottom pb-2 mb-2">
-                  <p className="text-muted mb-1 small">Base Model</p>
+                  <p className="text-muted mb-1 small">Selected Model</p>
                   <p className="mb-0">
-                    {selected ? (
-                      selected.name
-                    ) : (
-                      <span className="text-secondary fst-italic">
-                        Not selected
-                      </span>
-                    )}
+                    {selected ? selected.name : <span className="text-secondary fst-italic">Not selected</span>}
                   </p>
-                  {selected && (
-                    <small className="text-primary">
-                      {selected.price === 0
-                        ? "—"
-                        : `+₹${formatCurrency(selected.price)}`}
-                    </small>
-                  )}
+                  {selected && <small className="text-primary">{selected.price === 0 ? "—" : `+₹${formatCurrency(selected.price)}`}</small>}
                 </div>
 
                 <div className="border-top pt-3 small">
                   <div className="d-flex justify-content-between">
-                    <span className="text-muted">Base Price</span>
-                    <span>₹{formatCurrency(BASE_PRICE)}</span>
-                  </div>
-                  <div className="d-flex justify-content-between">
-                    <span className="text-muted">Customizations</span>
-                    <span className="text-primary">
-                      +₹{formatCurrency(customizationTotal)}
-                    </span>
+                    <span className="text-muted">Model Price</span>
+                    <span>₹{formatCurrency(customizationTotal)}</span>
                   </div>
                   <div className="d-flex justify-content-between">
                     <span className="text-muted">GST ({GST_PERCENT}%)</span>
@@ -330,17 +327,11 @@ export default function ROBuilder() {
                   </div>
                   <div className="d-flex justify-content-between fw-bold border-top pt-2">
                     <span>Total Price</span>
-                    <span className="text-primary">
-                      ₹{formatCurrency(totalPrice)}
-                    </span>
+                    <span className="text-primary">₹{formatCurrency(totalPrice)}</span>
                   </div>
                 </div>
 
-                {!selected && (
-                  <p className="text-center text-muted small mt-3">
-                    Select a base model to continue
-                  </p>
-                )}
+                {!selected && <p className="text-center text-muted small mt-3">Select a base model to continue</p>}
               </div>
             </div>
           </div>
