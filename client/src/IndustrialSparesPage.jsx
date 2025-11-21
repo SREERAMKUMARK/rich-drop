@@ -4,14 +4,48 @@ import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { FaStar } from "react-icons/fa";
 import { Link, useNavigate } from "react-router-dom";
+import makeUrl from "./utils/makeUrl"; // use shared util for robust URL building
 
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3001";
+const CATEGORY_SLUG = "industrial-spares";
 
-function getImageUrl(u) {
-  if (!u) return "/placeholder.png";
-  if (/^https?:\/\//i.test(u)) return u;
-  if (u.startsWith("/")) return `${API_BASE.replace(/\/$/, "")}${u}`;
-  return `${API_BASE.replace(/\/$/, "")}/${u.replace(/^\/+/, "")}`;
+/* slugify helper */
+function slugify(txt = "") {
+  return String(txt || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, "-")
+    .replace(/[^a-z0-9-]/g, "")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+/* tolerant category matcher: checks category string, categorySlug, tags, name/description fallback */
+function matchesCategory(product, slug = CATEGORY_SLUG) {
+  if (!product) return false;
+  const s = slugify(slug);
+
+  // check common fields
+  const cat = product.category || product.categorySlug || product.category_name || "";
+  if (typeof cat === "string" && cat.length) {
+    if (slugify(cat) === s) return true;
+    const lower = cat.toLowerCase();
+    // loose match: contains industrial and spares/parts
+    if (lower.includes("industrial") && (lower.includes("spare") || lower.includes("part") || lower.includes("spares"))) return true;
+  }
+
+  // tags
+  if (Array.isArray(product.tags) && product.tags.some((t) => slugify(t) === s)) return true;
+
+  // fallback: check name/description for hints
+  const name = (product.name || "").toLowerCase();
+  const desc = (product.description || "").toLowerCase();
+  if ((name.includes("industrial") && (name.includes("spare") || name.includes("part") || name.includes("spares"))) ||
+      (desc.includes("industrial") && (desc.includes("spare") || desc.includes("part") || desc.includes("spares")))) {
+    return true;
+  }
+
+  return false;
 }
 
 export default function IndustrialSparesPage() {
@@ -24,17 +58,34 @@ export default function IndustrialSparesPage() {
     setLoading(true);
     setServerError(null);
     try {
-      // Use the slug route (keeps parity with other category pages)
-      const res = await axios.get(`${API_BASE}/api/products/industrial-spares`);
+      // 1) try the category slug endpoint first (fast when server supports it)
+      const res = await axios.get(`${API_BASE}/api/products/${CATEGORY_SLUG}`);
       const data = res.data;
-      const list = Array.isArray(data) ? data : data?.items || [];
-      // Normalize images into absolute urls
-      const normalized = list.map((p) => {
+      let list = Array.isArray(data) ? data : data?.items || [];
+
+      // 2) fallback: if the endpoint returned empty, fetch all and filter client-side
+      if (!list || list.length === 0) {
+        try {
+          const allRes = await axios.get(`${API_BASE}/api/products`);
+          const all = Array.isArray(allRes.data) ? allRes.data : allRes.data?.items || [];
+          list = all.filter((p) => matchesCategory(p, CATEGORY_SLUG));
+        } catch (err) {
+          // ignore — we'll handle below
+          list = [];
+        }
+      }
+
+      // Normalize image fields into absolute URLs using makeUrl
+      const normalized = (list || []).map((p) => {
         const cp = { ...p };
-        if (Array.isArray(cp.images)) cp.images = cp.images.map(getImageUrl);
-        if (cp.image) cp.image = getImageUrl(cp.image);
+        if (Array.isArray(cp.images)) cp.images = cp.images.map((u) => (u ? makeUrl(u) : "/placeholder.png"));
+        if (cp.image) cp.image = makeUrl(cp.image);
+        // defensive fields
+        cp.price = typeof cp.price !== "undefined" ? cp.price : cp.mrp ?? 0;
+        cp.stock = typeof cp.stock !== "undefined" ? cp.stock : 0;
         return cp;
       });
+
       setProducts(normalized);
     } catch (err) {
       console.error("Failed to load industrial spares:", err);
