@@ -1,5 +1,6 @@
 // client/src/IndroDetailsPage.jsx
-import axios from "axios";
+import api from "./api"; // central axios instance
+import makeUrl from "./utils/makeUrl"; // robust URL builder (handles Cloudinary, /uploads, bare names)
 import { useEffect, useRef, useState } from "react";
 import {
   FaExchangeAlt,
@@ -12,21 +13,13 @@ import {
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useCart } from "./CartContext";
 
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3001";
-
-function makeUrl(u) {
-  if (!u) return "/placeholder.png";
-  if (/^https?:\/\//i.test(u)) return u;
-  if (u.startsWith("/")) return `${API_BASE.replace(/\/$/, "")}${u}`;
-  return `${API_BASE.replace(/\/$/, "")}/${u.replace(/^\/+/, "")}`;
-}
-
 export default function IndroDetailsPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { addToCart } = useCart();
 
   const [product, setProduct] = useState(null);
+  const [mainImage, setMainImage] = useState("/placeholder.png");
   const [loading, setLoading] = useState(true);
   const [reviews, setReviews] = useState([]);
   const [summary, setSummary] = useState({ avgRating: 0, count: 0 });
@@ -43,13 +36,30 @@ export default function IndroDetailsPage() {
   const loadProduct = async () => {
     setLoading(true);
     try {
-      const res = await axios.get(`${API_BASE}/api/products/id/${id}`);
+      const res = await api.get(`/api/products/id/${id}`);
       const p = res.data;
+
       if (p) {
-        if (Array.isArray(p.images)) p.images = p.images.map((u) => makeUrl(u));
-        if (p.image) p.image = makeUrl(p.image);
+        // unify images and normalize all image URLs using makeUrl()
+        if (!Array.isArray(p.images) && p.image) {
+          p.images = [p.image];
+        }
+        if (!Array.isArray(p.images)) p.images = [];
+
+        p.images = p.images.map((u) => (u ? makeUrl(u) : "/placeholder.png")).filter(Boolean);
+
+        // ensure main image is absolute
+        p.image = p.image ? makeUrl(p.image) : p.images[0] || "/placeholder.png";
+
+        // defensive fallbacks
+        p.price = typeof p.price !== "undefined" ? p.price : p.mrp ?? 0;
+        p.stock = typeof p.stock !== "undefined" ? p.stock : 0;
+
+        setProduct(p);
+        setMainImage(p.image || p.images[0] || "/placeholder.png");
+      } else {
+        setProduct(null);
       }
-      setProduct(p);
     } catch (err) {
       console.error("Failed to load product:", err);
       setProduct(null);
@@ -62,16 +72,14 @@ export default function IndroDetailsPage() {
   const fetchReviews = async () => {
     setLoadingReviews(true);
     try {
-      const listPromise = axios
-        .get(`${API_BASE}/api/products/${id}/reviews`)
+      const listPromise = api
+        .get(`/api/products/${id}/reviews`)
         .catch(() => ({ data: [] }));
-      const sumPromise = axios
-        .get(`${API_BASE}/api/products/${id}/reviews/summary`)
+      const sumPromise = api
+        .get(`/api/products/${id}/reviews/summary`)
         .catch(() => ({ data: { avgRating: 0, count: 0 } }));
       const [listRes, sumRes] = await Promise.all([listPromise, sumPromise]);
-      setReviews(
-        Array.isArray(listRes.data) ? listRes.data : listRes.data || []
-      );
+      setReviews(Array.isArray(listRes.data) ? listRes.data : listRes.data || []);
       setSummary(sumRes.data || { avgRating: 0, count: 0 });
     } catch (err) {
       console.warn("fetchReviews error", err);
@@ -94,7 +102,7 @@ export default function IndroDetailsPage() {
     if (!form.username.trim() || !form.comment.trim()) return;
     setBtnState("loading");
     try {
-      await axios.post(`${API_BASE}/api/products/${id}/reviews`, {
+      await api.post(`/api/products/${id}/reviews`, {
         username: form.username.trim(),
         rating: Number(form.rating),
         comment: form.comment.trim(),
@@ -158,7 +166,13 @@ export default function IndroDetailsPage() {
   const onAddToCart = async () => {
     if (!product) return;
     try {
-      await addToCart(product);
+      // ensure cart item has id field and quantity
+      const payload = {
+        ...(product || {}),
+        id: product._id || product.id,
+        quantity: 1,
+      };
+      await addToCart(payload);
       flyToCart();
     } catch (err) {
       console.warn("addToCart failed", err);
@@ -223,16 +237,11 @@ export default function IndroDetailsPage() {
           <div className="img-wrap text-center shadow-sm">
             <img
               ref={imgRef}
-              src={
-                (product.images && product.images[0]) ||
-                product.image ||
-                "/placeholder.png"
-              }
+              src={mainImage || (product.images && product.images[0]) || product.image || "/placeholder.png"}
               alt={product.name}
               className="img-fluid rounded-4"
               style={{ maxHeight: 480, objectFit: "contain", width: "100%" }}
               onError={(e) => {
-                // one-time fallback to avoid infinite onerror loop & flicker
                 e.currentTarget.onerror = null;
                 e.currentTarget.src = "/placeholder.png";
               }}
@@ -291,10 +300,7 @@ export default function IndroDetailsPage() {
             <Link to="/cart" className="btn btn-warning btn-lg">
               ⚡ Buy Now
             </Link>
-            <button
-              className="btn btn-outline-primary btn-lg"
-              onClick={() => navigate(-1)}
-            >
+            <button className="btn btn-outline-primary btn-lg" onClick={() => navigate(-1)}>
               ← Back
             </button>
           </div>
@@ -305,9 +311,7 @@ export default function IndroDetailsPage() {
               {(product.highlights || []).length === 0 ? (
                 <li className="text-muted">No highlights available</li>
               ) : (
-                (product.highlights || []).map((h, i) => (
-                  <li key={i}>✅ {h}</li>
-                ))
+                (product.highlights || []).map((h, i) => <li key={i}>✅ {h}</li>)
               )}
             </ul>
           </div>
@@ -329,64 +333,28 @@ export default function IndroDetailsPage() {
       <div className="mt-5">
         <h3 className="mb-3">Customer Reviews</h3>
 
-        <form
-          onSubmit={handleSubmit}
-          className="mb-4 p-3 shadow-sm rounded bg-light"
-        >
+        <form onSubmit={handleSubmit} className="mb-4 p-3 shadow-sm rounded bg-light">
           <div className="row g-2">
             <div className="col-md-4">
-              <input
-                type="text"
-                className="form-control"
-                placeholder="Your Name"
-                value={form.username}
-                onChange={(e) => setForm({ ...form, username: e.target.value })}
-                required
-              />
+              <input type="text" className="form-control" placeholder="Your Name" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required />
             </div>
             <div className="col-md-8 d-flex align-items-center">
               <span className="me-2">Your Rating:</span>
               {[1, 2, 3, 4, 5].map((r) => (
-                <FaStar
-                  key={r}
-                  size={22}
-                  onClick={() => setForm({ ...form, rating: r })}
-                  style={{
-                    cursor: "pointer",
-                    marginRight: 6,
-                    color: form.rating >= r ? "#ffc107" : "#e4e5e9",
-                  }}
-                />
+                <FaStar key={r} size={22} onClick={() => setForm({ ...form, rating: r })} style={{ cursor: "pointer", marginRight: 6, color: form.rating >= r ? "#ffc107" : "#e4e5e9" }} />
               ))}
               <span className="ms-2 text-muted">{form.rating}/5</span>
             </div>
           </div>
 
           <div className="mt-2">
-            <textarea
-              className="form-control"
-              placeholder="Write your review..."
-              rows={3}
-              value={form.comment}
-              onChange={(e) => setForm({ ...form, comment: e.target.value })}
-              required
-            />
+            <textarea className="form-control" placeholder="Write your review..." rows={3} value={form.comment} onChange={(e) => setForm({ ...form, comment: e.target.value })} required />
           </div>
 
           <div className="mt-3">
-            <button
-              type="submit"
-              className={`btn btn-primary ${
-                btnState === "loading" ? "disabled" : ""
-              }`}
-            >
+            <button type="submit" className={`btn btn-primary ${btnState === "loading" ? "disabled" : ""}`}>
               {btnState === "idle" && "Submit Review"}
-              {btnState === "loading" && (
-                <span
-                  className="spinner-border spinner-border-sm me-2"
-                  role="status"
-                />
-              )}
+              {btnState === "loading" && <span className="spinner-border spinner-border-sm me-2" role="status" />}
               {btnState === "success" && "✓ Submitted"}
             </button>
           </div>
@@ -399,23 +367,12 @@ export default function IndroDetailsPage() {
         ) : (
           <ul className="list-group">
             {reviews.map((rev) => (
-              <li
-                key={rev._id || `${rev.username}-${rev.createdAt}`}
-                className="list-group-item"
-              >
+              <li key={rev._id || `${rev.username}-${rev.createdAt}`} className="list-group-item">
                 <div className="d-flex justify-content-between">
                   <strong>{rev.username}</strong>
-                  <div>
-                    {Array.from({ length: rev.rating }).map((_, i) => (
-                      <FaStar key={i} size={16} color="#ffc107" />
-                    ))}
-                  </div>
+                  <div>{Array.from({ length: rev.rating }).map((_, i) => <FaStar key={i} size={16} color="#ffc107" />)}</div>
                 </div>
-                <div className="text-muted small">
-                  {rev.createdAt
-                    ? new Date(rev.createdAt).toLocaleString()
-                    : ""}
-                </div>
+                <div className="text-muted small">{rev.createdAt ? new Date(rev.createdAt).toLocaleString() : ""}</div>
                 <div className="mt-1">{rev.comment}</div>
               </li>
             ))}
