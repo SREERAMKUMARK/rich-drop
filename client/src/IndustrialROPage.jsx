@@ -1,18 +1,10 @@
 // client/src/IndustrialROPage.jsx
-import axios from "axios";
 import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { FaStar } from "react-icons/fa";
 import { Link, useNavigate } from "react-router-dom";
-
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3001";
-
-function getImageUrl(u) {
-  if (!u) return "/placeholder.png";
-  if (/^https?:\/\//i.test(u)) return u;
-  if (u.startsWith("/")) return `${API_BASE.replace(/\/$/, "")}${u}`;
-  return `${API_BASE.replace(/\/$/, "")}/${u.replace(/^\/+/, "")}`;
-}
+import api from "./api"; // use central axios instance (same as other pages)
+import makeUrl from "./utils/makeUrl"; // robust URL builder (handles Cloudinary, /uploads, bare names)
 
 export default function IndustrialROPage() {
   const navigate = useNavigate();
@@ -24,16 +16,30 @@ export default function IndustrialROPage() {
     setLoading(true);
     setServerError(null);
     try {
-      // Keep parity with other pages — use the category slug route
-      const res = await axios.get(`${API_BASE}/api/products/industrial-ro`);
+      // Use category endpoint like other pages
+      const res = await api.get("/api/products/industrial-ro");
       const data = res.data;
       const list = Array.isArray(data) ? data : data?.items || [];
 
       // Normalize images once (prevents repeated src changes)
       const normalized = list.map((p) => {
         const cp = { ...p };
-        if (Array.isArray(cp.images)) cp.images = cp.images.map(getImageUrl);
-        if (cp.image) cp.image = getImageUrl(cp.image);
+
+        // ensure images array exists and unify single image into images[]
+        if (!Array.isArray(cp.images) && cp.image) {
+          cp.images = [cp.image];
+        }
+        if (!Array.isArray(cp.images)) cp.images = [];
+
+        // convert to absolute urls using makeUrl (handles Cloudinary, absolute, data:, /uploads, bare names)
+        cp.images = cp.images.map((u) => (u ? makeUrl(u) : "/placeholder.png")).filter(Boolean);
+
+        cp.image = cp.image ? makeUrl(cp.image) : cp.images[0] || "/placeholder.png";
+
+        // defensive fallbacks
+        cp.price = typeof cp.price !== "undefined" ? cp.price : cp.mrp ?? 0;
+        cp.stock = typeof cp.stock !== "undefined" ? cp.stock : 0;
+
         return cp;
       });
 
