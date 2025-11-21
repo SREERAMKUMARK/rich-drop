@@ -1,5 +1,5 @@
 // client/src/DomRoSpareDetailPage.jsx
-import axios from "axios";
+import api from "./api";
 import "bootstrap/dist/css/bootstrap.min.css";
 import { motion } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
@@ -15,16 +15,7 @@ import {
 } from "react-icons/fa";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useCart } from "./CartContext";
-
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3001";
-
-/** makeUrl - normalize image path returned from server into full URL */
-function makeUrl(u) {
-  if (!u) return "/placeholder.png";
-  if (/^https?:\/\//i.test(u)) return u;
-  if (u.startsWith("/")) return `${API_BASE.replace(/\/$/, "")}${u}`;
-  return `${API_BASE.replace(/\/$/, "")}/${u.replace(/^\/+/, "")}`;
-}
+import makeUrl from "./utils/makeUrl";
 
 export default function DomRoSpareDetailPage() {
   const { id } = useParams();
@@ -46,31 +37,30 @@ export default function DomRoSpareDetailPage() {
       setLoading(true);
       try {
         // try API id route first (works for real products)
-        const res = await axios.get(`${API_BASE}/api/products/id/${id}`);
+        const res = await api.get(`/api/products/id/${id}`);
         const p = res.data;
         if (!mounted) return;
         if (p) {
-          // normalize images
-          if (Array.isArray(p.images)) p.images = p.images.map(makeUrl);
+          // normalize images using shared makeUrl helper
+          if (Array.isArray(p.images)) p.images = p.images.map((u) => makeUrl(u));
           if (p.image) p.image = makeUrl(p.image);
+          if (p.manual) p.manual = makeUrl(p.manual);
           setProduct(p);
         } else {
           setProduct(null);
         }
       } catch (err) {
-        // fallback: try slug-based fetch (maybe id is numeric used by demo data)
+        // fallback: try fetching list and match id / numeric id
         try {
-          const res2 = await axios.get(`${API_BASE}/api/products`);
-          const list = Array.isArray(res2.data)
-            ? res2.data
-            : res2.data?.items || [];
+          const res2 = await api.get(`/api/products`);
+          const list = Array.isArray(res2.data) ? res2.data : res2.data?.items || [];
           const found = list.find(
             (x) => String(x._id) === String(id) || String(x.id) === String(id)
           );
           if (found) {
-            if (Array.isArray(found.images))
-              found.images = found.images.map(makeUrl);
+            if (Array.isArray(found.images)) found.images = found.images.map((u) => makeUrl(u));
             if (found.image) found.image = makeUrl(found.image);
+            if (found.manual) found.manual = makeUrl(found.manual);
             setProduct(found);
           } else {
             setProduct(null);
@@ -132,7 +122,9 @@ export default function DomRoSpareDetailPage() {
   const handleAddToCart = async () => {
     if (!product) return;
     try {
-      await addToCart({ ...product, qty });
+      // ensure payload shape expected by CartContext
+      const payload = { ...(product || {}), qty };
+      await addToCart(payload);
       flyToCart();
       navigate("/cart");
     } catch (err) {
@@ -153,13 +145,8 @@ export default function DomRoSpareDetailPage() {
     return (
       <div className="container py-5 text-center">
         <h3>Product not found</h3>
-        <p className="text-muted">
-          The product doesn't exist or couldn't be loaded.
-        </p>
-        <button
-          className="btn btn-outline-primary"
-          onClick={() => navigate(-1)}
-        >
+        <p className="text-muted">The product doesn't exist or couldn't be loaded.</p>
+        <button className="btn btn-outline-primary" onClick={() => navigate(-1)}>
           <FaChevronLeft className="me-2" /> Go back
         </button>
       </div>
@@ -231,11 +218,6 @@ export default function DomRoSpareDetailPage() {
                           background: "#fff",
                         }}
                         onClick={() => {
-                          // swap main image
-                          const root = document.querySelector(
-                            `[src="${images[0]}"]`
-                          );
-                          // safer approach: set product image state - but to keep component simple we update DOM src
                           const imgEl = imgRef.current;
                           if (imgEl) imgEl.src = u;
                         }}
@@ -280,9 +262,7 @@ export default function DomRoSpareDetailPage() {
                   </small>
                 </div>
 
-                <h3 className="fw-bold mb-2">
-                  ₹ {product.price || product.mrp || 0}
-                </h3>
+                <h3 className="fw-bold mb-2">₹ {product.price || product.mrp || 0}</h3>
                 <p className="text-muted mb-3">Inclusive of taxes</p>
 
                 <div className="d-flex align-items-center gap-3 mb-3">
@@ -293,23 +273,15 @@ export default function DomRoSpareDetailPage() {
                     style={{ width: 100 }}
                     min={1}
                     value={qty}
-                    onChange={(e) =>
-                      setQty(Math.max(1, Number(e.target.value) || 1))
-                    }
+                    onChange={(e) => setQty(Math.max(1, Number(e.target.value) || 1))}
                   />
                 </div>
 
                 <div className="d-grid gap-2">
-                  <button
-                    className="btn btn-primary btn-lg rounded-pill"
-                    onClick={handleAddToCart}
-                  >
+                  <button className="btn btn-primary btn-lg rounded-pill" onClick={handleAddToCart}>
                     <FaCartPlus className="me-2" /> Add to Cart
                   </button>
-                  <Link
-                    to="/cart"
-                    className="btn btn-outline-warning btn-lg rounded-pill"
-                  >
+                  <Link to="/cart" className="btn btn-outline-warning btn-lg rounded-pill">
                     ⚡ Buy Now
                   </Link>
                 </div>
@@ -333,41 +305,27 @@ export default function DomRoSpareDetailPage() {
                     <FaTruck className="me-2 text-success" /> Free Delivery
                   </div>
                   <div className="col-6">
-                    <FaExchangeAlt className="me-2 text-warning" /> 7-Day
-                    Replacement
+                    <FaExchangeAlt className="me-2 text-warning" /> 7-Day Replacement
                   </div>
                   <div className="col-6">
-                    <FaShieldAlt className="me-2 text-primary" /> 1-Year
-                    Warranty
+                    <FaShieldAlt className="me-2 text-primary" /> 1-Year Warranty
                   </div>
                 </div>
 
                 <div className="mt-4">
                   {product.manual && (
-                    <a
-                      href={product.manual}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="btn btn-outline-secondary me-2"
-                    >
+                    <a href={product.manual} target="_blank" rel="noreferrer" className="btn btn-outline-secondary me-2">
                       <FaFilePdf className="me-2" /> Download Manual
                     </a>
                   )}
-                  <a
-                    href="tel:+919843515552"
-                    className="btn btn-outline-success"
-                  >
+                  <a href="tel:+919843515552" className="btn btn-outline-success">
                     <FaPhoneAlt className="me-2" /> Contact Support
                   </a>
                 </div>
 
                 <div className="mt-4 text-muted small">
-                  <p className="mb-1">
-                    SKU: {product.sku || product._id || product.id}
-                  </p>
-                  <p className="mb-0">
-                    Category: {product.category || "Domestic Spares"}
-                  </p>
+                  <p className="mb-1">SKU: {product.sku || product._id || product.id}</p>
+                  <p className="mb-0">Category: {product.category || "Domestic Spares"}</p>
                 </div>
               </div>
             </div>
@@ -379,9 +337,7 @@ export default function DomRoSpareDetailPage() {
           <div className="col-12">
             <div className="card border-0 shadow-sm p-3">
               <h5 className="mb-3">Product Description</h5>
-              <p className="text-muted">
-                {product.description || "No description available."}
-              </p>
+              <p className="text-muted">{product.description || "No description available."}</p>
 
               {product.specs && (
                 <>
@@ -390,12 +346,7 @@ export default function DomRoSpareDetailPage() {
                     <tbody>
                       {Object.entries(product.specs).map(([k, v]) => (
                         <tr key={k}>
-                          <td
-                            style={{ width: 220 }}
-                            className="text-muted text-capitalize"
-                          >
-                            {k.replace(/_/g, " ")}
-                          </td>
+                          <td style={{ width: 220 }} className="text-muted text-capitalize">{k.replace(/_/g, " ")}</td>
                           <td>{String(v)}</td>
                         </tr>
                       ))}
