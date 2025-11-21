@@ -1,24 +1,10 @@
 // client/src/DomesticSparesPage.jsx
-import axios from "axios";
 import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { FaStar } from "react-icons/fa";
 import { Link, useNavigate } from "react-router-dom";
-
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3001";
-
-/**
- * getImageUrl - convert server-provided path ("/uploads/..." or filename)
- * into an absolute URL pointing at API_BASE. If URL already absolute it is returned.
- */
-function getImageUrl(u) {
-  if (!u) return "/placeholder.png";
-  if (/^https?:\/\//i.test(u)) return u;
-  // if starts with slash use API_BASE + u
-  if (u.startsWith("/")) return `${API_BASE.replace(/\/$/, "")}${u}`;
-  // otherwise prefix with API_BASE and a slash
-  return `${API_BASE.replace(/\/$/, "")}/${u.replace(/^\/+/, "")}`;
-}
+import api from "./api"; // central axios instance (respects VITE_API_URL)
+import makeUrl from "./utils/makeUrl"; // robust URL builder (Cloudinary, /uploads, bare names)
 
 export default function DomesticSparesPage() {
   const navigate = useNavigate();
@@ -31,17 +17,30 @@ export default function DomesticSparesPage() {
     setServerError(null);
     try {
       // keep parity with other pages - use slug route on server
-      const res = await axios.get(`${API_BASE}/api/products/domestic-spares`);
+      const res = await api.get("/api/products/domestic-spares");
       const data = res.data;
       const list = Array.isArray(data) ? data : data?.items || [];
 
       // Normalize image fields into absolute URLs to avoid flicker / 404s
       const normalized = list.map((p) => {
         const cp = { ...p };
-        if (Array.isArray(cp.images)) {
-          cp.images = cp.images.map((u) => getImageUrl(u));
+
+        // ensure images array exists and normalize everything with makeUrl
+        if (!Array.isArray(cp.images) && cp.image) {
+          cp.images = [cp.image];
         }
-        if (cp.image) cp.image = getImageUrl(cp.image);
+        if (!Array.isArray(cp.images)) cp.images = [];
+
+        cp.images = cp.images
+          .map((u) => (u ? makeUrl(u) : "/placeholder.png"))
+          .filter(Boolean);
+
+        cp.image = cp.image ? makeUrl(cp.image) : cp.images[0] || "/placeholder.png";
+
+        // defensive fallbacks
+        cp.price = typeof cp.price !== "undefined" ? cp.price : cp.mrp ?? 0;
+        cp.stock = typeof cp.stock !== "undefined" ? cp.stock : 0;
+
         return cp;
       });
 
@@ -65,10 +64,7 @@ export default function DomesticSparesPage() {
       <div className="bg-white shadow-sm py-3 sticky-top">
         <div className="container d-flex justify-content-between align-items-center">
           <h2 className="fw-bold text-primary m-0">🔧 Domestic RO Spares</h2>
-          <Link
-            to="/dashboard"
-            className="btn btn-outline-primary rounded-pill"
-          >
+          <Link to="/dashboard" className="btn btn-outline-primary rounded-pill">
             Back to Dashboard
           </Link>
         </div>
@@ -113,9 +109,7 @@ export default function DomesticSparesPage() {
                     src={
                       product.image ||
                       (product.images && product.images[0]) ||
-                      `https://source.unsplash.com/400x400/?filter,water&sig=${
-                        product._id || product.id
-                      }`
+                      `https://source.unsplash.com/400x400/?filter,water&sig=${product._id || product.id}`
                     }
                     className="card-img-top rounded-top-4"
                     alt={product.name || product.title || "Product"}
@@ -125,15 +119,11 @@ export default function DomesticSparesPage() {
                       e.currentTarget.onerror = null;
                       e.currentTarget.src = "/placeholder.png";
                     }}
-                    onClick={() =>
-                      navigate(`/domrospare/${product._id || product.id}`)
-                    }
+                    onClick={() => navigate(`/domrospare/${product._id || product.id}`)}
                   />
                   <div
                     className="card-body d-flex flex-column"
-                    onClick={() =>
-                      navigate(`/domrospare/${product._id || product.id}`)
-                    }
+                    onClick={() => navigate(`/domrospare/${product._id || product.id}`)}
                   >
                     <h6 className="fw-bold">{product.name}</h6>
 
@@ -141,26 +131,15 @@ export default function DomesticSparesPage() {
                       {Array.from({ length: 5 }, (_, i) => (
                         <FaStar
                           key={i}
-                          className={`me-1 ${
-                            i < Math.floor(product.rating || 4)
-                              ? "text-warning"
-                              : "text-secondary"
-                          }`}
+                          className={`me-1 ${i < Math.floor(product.rating || 4) ? "text-warning" : "text-secondary"}`}
                         />
                       ))}
-                      <small className="text-muted ms-1">
-                        {(product.rating || 4).toFixed(1)}
-                      </small>
+                      <small className="text-muted ms-1">{(product.rating || 4).toFixed(1)}</small>
                     </div>
 
-                    <p className="fw-bold fs-5 text-primary">
-                      ₹ {product.price || product.mrp || 0}
-                    </p>
+                    <p className="fw-bold fs-5 text-primary">₹ {product.price || product.mrp || 0}</p>
 
-                    <Link
-                      to={`/domrospare/${product._id || product.id}`}
-                      className="stretched-link"
-                    />
+                    <Link to={`/domrospare/${product._id || product.id}`} className="stretched-link" />
                   </div>
                 </div>
               </motion.div>
