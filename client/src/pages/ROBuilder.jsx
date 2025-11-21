@@ -3,13 +3,53 @@ import "bootstrap/dist/css/bootstrap.min.css";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../api";
-import makeUrl from "../utils/makeUrl"; // <-- normalize image URLs
+import makeUrl from "../utils/makeUrl";
 import { useBuilder } from "../BuilderContext";
 import { ensureConnected } from "../socket";
 
 const DRAFT_KEY = "ro_builder_draft";
-const BASE_PRICE = 5999;
 const GST_PERCENT = 18;
+
+/* small helper to try multiple fetches and return first non-empty result
+   - tries admin endpoint and public products endpoint in parallel
+   - gives up after timeoutMs and returns what it has (prefer adminRes -> publicRes)
+*/
+async function fetchProductsFast(timeoutMs = 6000) {
+  const adminPromise = api.get("/api/admin/products").catch(() => null);
+  const publicPromise = api.get("/api/products").catch(() => null);
+
+  // race for whichever resolves first but also wait for others briefly up to timeout
+  const race = Promise.race([adminPromise, publicPromise]);
+
+  // create timeout promise
+  const timeout = new Promise((resolve) =>
+    setTimeout(() => resolve(null), timeoutMs)
+  );
+
+  // wait for first of race or timeout
+  const first = await Promise.race([race, timeout]);
+
+  // If first has usable data, prefer it; otherwise wait for the other
+  if (first && first.data && Array.isArray(first.data) && first.data.length) {
+    return first.data;
+  }
+
+  // otherwise await both completions but still respect timeout
+  const [a, p] = await Promise.allSettled([adminPromise, publicPromise]);
+  const adminRes = a.status === "fulfilled" ? a.value : null;
+  const publicRes = p.status === "fulfilled" ? p.value : null;
+
+  if (adminRes && Array.isArray(adminRes.data) && adminRes.data.length) {
+    return adminRes.data;
+  }
+  if (publicRes) {
+    const raw = publicRes.data;
+    return Array.isArray(raw) ? raw : raw?.items || [];
+  }
+
+  // fallback empty
+  return [];
+}
 
 function formatCurrency(n) {
   if (typeof n !== "number") n = Number(n || 0);
@@ -62,83 +102,52 @@ export default function ROBuilder() {
     let mounted = true;
     async function load() {
       setLoading(true);
+      setLoadingDomProducts(true);
+      setError(null);
+
       try {
-        setLoadingDomProducts(true);
-        let items = [];
-
-        // 1️⃣ Try admin endpoint first (use central api so baseURL is correct in prod)
-        try {
-          const adminRes = await api.get("/api/admin/products").catch(() => null);
-          if (adminRes && Array.isArray(adminRes.data) && adminRes.data.length) {
-            items = adminRes.data;
-          }
-        } catch (e) {
-          // ignore and fallback
-        }
-
-        // 2️⃣ Fallback to public endpoint
-        if (!items.length) {
-          try {
-            const r = await api.get("/api/products").catch(() => null);
-            const raw = r?.data;
-            items = Array.isArray(raw) ? raw : raw?.items || [];
-          } catch (e) {
-            // ignore, handled below
-          }
-        }
+        // Fetch fast using the helper above (parallel admin/public with timeout)
+        const items = await fetchProductsFast(6000);
 
         if (!mounted) return;
 
-        // ✅ Only include “Domestic RO System” (not Spares)
+        // Normalize and filter:
         const filtered = (items || []).filter((p) => {
           const cat = (p.category || "").toString().toLowerCase();
           const name = (p.name || p.title || "").toString().toLowerCase();
           const tags = (Array.isArray(p.tags) ? p.tags.join(" ") : (p.tags || "")).toString().toLowerCase();
 
           const isDomesticSystem =
-            cat.includes("domestic ro system") ||
-            cat.includes("domestic-ro system") ||
-            cat.includes("domesticro system") ||
-            name.includes("domestic ro system") ||
-            tags.includes("domestic ro system") ||
-            // some DBs use "domestic-ro" slug style in category column
-            cat.includes("domestic-ro") ||
-            name.includes("domestic-ro") ||
-            tags.includes("domestic-ro");
+            cat.includes("domestic") && cat.includes("ro") ||
+            name.includes("domestic ro") ||
+            tags.includes("domestic ro");
 
           const isSpare =
-            cat.includes("spare") ||
-            name.includes("spare") ||
-            tags.includes("spare");
+            cat.includes("spare") || name.includes("spare") || tags.includes("spare");
 
           return isDomesticSystem && !isSpare;
         });
 
-        // Map products and normalize images using makeUrl()
+        // Map to small shape and normalize images via makeUrl (faster to render)
         const mapped = filtered.map((p) => {
-          const rawImage =
-            p.image ||
-            (Array.isArray(p.images) && p.images[0]) ||
-            // if raw has images array as strings or objects, try to safely extract
-            (p.raw && Array.isArray(p.raw.images) && p.raw.images[0]) ||
-            null;
-
-          const resolved = rawImage ? makeUrl(rawImage) : "/placeholder.png";
-
+          const rawImages = Array.isArray(p.images) ? p.images : p.image ? [p.image] : [];
+          const image = rawImages.length ? makeUrl(rawImages[0]) : "/placeholder.png";
           return {
             _id: p._id || p.id,
             name: p.name || p.title,
             description: p.description || "",
             price: Number(p.price || p.mrp || 0),
-            image: resolved,
+            image,
             raw: p,
           };
         });
 
+        // set state
         setDomProducts(mapped);
       } catch (err) {
         console.error("load dom products failed", err);
         if (mounted) setError("Failed to load products.");
+        setDomProducts([]);
       } finally {
         if (mounted) {
           setLoading(false);
@@ -188,9 +197,11 @@ export default function ROBuilder() {
 
   const selected = selections.stages;
   const customizationTotal = selected?.price || 0;
-  const subtotal = BASE_PRICE + customizationTotal;
-  const gstAmount = Math.round((subtotal * GST_PERCENT) / 100);
-  const totalPrice = subtotal + gstAmount;
+
+  // NOTE: base price removed per request.
+  // Compute GST on customizations only (you can change this if you want GST on something else)
+  const gstAmount = Math.round((customizationTotal * GST_PERCENT) / 100);
+  const totalPrice = customizationTotal + gstAmount;
 
   return (
     <div className="bg-light min-vh-100">
@@ -313,26 +324,22 @@ export default function ROBuilder() {
                   )}
                 </div>
 
+                {/* Removed Base Price row as requested */}
+
                 <div className="border-top pt-3 small">
                   <div className="d-flex justify-content-between">
-                    <span className="text-muted">Base Price</span>
-                    <span>₹{formatCurrency(BASE_PRICE)}</span>
-                  </div>
-                  <div className="d-flex justify-content-between">
                     <span className="text-muted">Customizations</span>
-                    <span className="text-primary">
-                      +₹{formatCurrency(customizationTotal)}
-                    </span>
+                    <span className="text-primary">+₹{formatCurrency(customizationTotal)}</span>
                   </div>
+
                   <div className="d-flex justify-content-between">
                     <span className="text-muted">GST ({GST_PERCENT}%)</span>
                     <span>₹{formatCurrency(gstAmount)}</span>
                   </div>
+
                   <div className="d-flex justify-content-between fw-bold border-top pt-2">
                     <span>Total Price</span>
-                    <span className="text-primary">
-                      ₹{formatCurrency(totalPrice)}
-                    </span>
+                    <span className="text-primary">₹{formatCurrency(totalPrice)}</span>
                   </div>
                 </div>
 
