@@ -8,7 +8,6 @@ import { useBuilder } from "../BuilderContext";
 import { ensureConnected } from "../socket";
 
 const DRAFT_KEY = "ro_builder_draft";
-const BASE_PRICE = 5999;
 const GST_PERCENT = 18;
 
 function formatCurrency(n) {
