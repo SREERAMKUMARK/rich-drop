@@ -1,5 +1,4 @@
 // client/src/IndRoSpareDetailPage.jsx
-import axios from "axios";
 import "bootstrap/dist/css/bootstrap.min.css";
 import { motion } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
@@ -12,25 +11,8 @@ import {
 } from "react-icons/fa";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useCart } from "./CartContext";
-
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3001";
-
-/**
- * makeUrl - normalize server image references into usable absolute URLs.
- * Keeps behavior identical to other detail pages: return placeholder when missing,
- * preserve absolute URLs, and prefix API_BASE for paths like "/uploads/..." or bare names.
- */
-function makeUrl(u) {
-  if (!u) return "/placeholder.png";
-  const s = String(u).trim();
-  if (/^data:/i.test(s)) return s;
-  if (/^(https?:)?\/\//i.test(s)) {
-    if (s.startsWith("//")) return `${window.location.protocol}${s}`;
-    return s;
-  }
-  if (s.startsWith("/")) return `${API_BASE.replace(/\/+$/, "")}${s}`;
-  return `${API_BASE.replace(/\/+$/, "")}/${s.replace(/^\/+/, "")}`;
-}
+import api from "./api";
+import makeUrl from "./utils/makeUrl";
 
 export default function IndRoSpareDetailPage() {
   const { id } = useParams();
@@ -66,13 +48,13 @@ export default function IndRoSpareDetailPage() {
       setLoading(true);
       setLoadingError(null);
 
-      // 1) Try direct id route first
+      // 1) Try direct id route first using shared api instance
       try {
-        const res = await axios.get(`${API_BASE}/api/products/id/${id}`);
-        const p = res.data;
+        const res = await api.get(`/api/products/id/${id}`);
+        const p = res?.data;
         if (!mounted) return;
         if (p) {
-          // normalize images
+          // normalize images with shared makeUrl
           if (Array.isArray(p.images)) p.images = p.images.map((u) => makeUrl(u));
           if (p.image) p.image = makeUrl(p.image);
           // defensive fields
@@ -84,12 +66,13 @@ export default function IndRoSpareDetailPage() {
         }
         // if no product returned, continue to fallback
       } catch (err) {
-        // fallthrough to fallback attempt below
+        // If server returned 404 or other, we'll try fallback. But log for debugging.
+        console.warn("api /id fetch failed (will fallback):", err?.response?.status || err.message);
       }
 
-      // 2) Fallback: fetch /api/products and try to find the product by several heuristics
+      // 2) Fallback: fetch /api/products (shared api) and try to find the product by several heuristics
       try {
-        const allRes = await axios.get(`${API_BASE}/api/products`);
+        const allRes = await api.get("/api/products");
         const list = Array.isArray(allRes.data) ? allRes.data : allRes.data?.items || [];
 
         // tolerant finder: check _id, id, numeric id, or slug-like fields
@@ -98,12 +81,11 @@ export default function IndRoSpareDetailPage() {
             (x) =>
               String(x._id) === String(id) ||
               String(x.id) === String(id) ||
-              // numeric id stored as number vs string
               (typeof x.id === "number" && String(x.id) === String(id))
           ) ||
-          // sometimes slug or name used in route; try matching slug-ish value
+          // sometimes route uses slug or handle
           list.find((x) => {
-            const candidate = (x.slug || x.categorySlug || x.handle || "").toString().toLowerCase();
+            const candidate = (x.slug || x.handle || x.categorySlug || "").toString().toLowerCase();
             return candidate === String(id).toLowerCase();
           }) ||
           null;
@@ -195,9 +177,7 @@ export default function IndRoSpareDetailPage() {
       <div className="container py-5 text-center">
         <h3>{loadingError ? "Error" : "Product not found"}</h3>
         <p className="text-muted">
-          {loadingError
-            ? loadingError
-            : "The product you are looking for was not found."}
+          {loadingError ? loadingError : "The product you are looking for was not found."}
         </p>
         <Link to="/industrial-spares" className="btn btn-outline-primary">
           <FaChevronLeft className="me-2" /> Back to Industrial Spares
@@ -221,10 +201,7 @@ export default function IndRoSpareDetailPage() {
       <div className="bg-white shadow-sm py-3 sticky-top">
         <div className="container d-flex justify-content-between align-items-center">
           <div>
-            <button
-              className="btn btn-link text-decoration-none"
-              onClick={() => navigate(-1)}
-            >
+            <button className="btn btn-link text-decoration-none" onClick={() => navigate(-1)}>
               <FaChevronLeft /> Back
             </button>
           </div>
@@ -234,11 +211,7 @@ export default function IndRoSpareDetailPage() {
       </div>
 
       <div className="container py-5">
-        <motion.div
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35 }}
-        >
+        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35 }}>
           <div className="row g-4">
             <div className="col-md-6">
               <div className="card border-0 shadow-sm rounded-4">
@@ -257,12 +230,7 @@ export default function IndRoSpareDetailPage() {
                   <p className="mb-1 text-muted">{product.short || ""}</p>
                   <div className="d-flex align-items-center">
                     {Array.from({ length: 5 }, (_, i) => (
-                      <FaStar
-                        key={i}
-                        className={`me-1 ${
-                          i < Math.floor(rating) ? "text-warning" : "text-secondary"
-                        }`}
-                      />
+                      <FaStar key={i} className={`me-1 ${i < Math.floor(rating) ? "text-warning" : "text-secondary"}`} />
                     ))}
                     <small className="text-muted ms-2">{rating.toFixed(1)}</small>
                   </div>
@@ -280,10 +248,7 @@ export default function IndRoSpareDetailPage() {
                       <tbody>
                         {Object.entries(product.specs).map(([key, value]) => (
                           <tr key={key}>
-                            <td
-                              className="text-muted text-capitalize"
-                              style={{ width: 200 }}
-                            >
+                            <td className="text-muted text-capitalize" style={{ width: 200 }}>
                               {key.replace(/_/g, " ")}
                             </td>
                             <td>{value}</td>
@@ -295,12 +260,7 @@ export default function IndRoSpareDetailPage() {
                 )}
 
                 {product.manual && (
-                  <a
-                    href={product.manual}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="btn btn-outline-secondary me-2"
-                  >
+                  <a href={product.manual} target="_blank" rel="noreferrer" className="btn btn-outline-secondary me-2">
                     <FaFilePdf className="me-2" /> Download Manual
                   </a>
                 )}
@@ -318,30 +278,14 @@ export default function IndRoSpareDetailPage() {
 
                 <div className="d-flex align-items-center mb-3">
                   <label className="me-3">Quantity</label>
-                  <input
-                    type="number"
-                    className="form-control w-25"
-                    min={1}
-                    value={qty}
-                    onChange={(e) =>
-                      setQty(Math.max(1, Number(e.target.value) || 1))
-                    }
-                  />
+                  <input type="number" className="form-control w-25" min={1} value={qty} onChange={(e) => setQty(Math.max(1, Number(e.target.value) || 1))} />
                 </div>
 
                 <div className="d-grid gap-2">
-                  <button
-                    className="btn btn-primary btn-lg rounded-pill"
-                    onClick={handleAdd}
-                    disabled={adding}
-                  >
+                  <button className="btn btn-primary btn-lg rounded-pill" onClick={handleAdd} disabled={adding}>
                     {adding ? (
                       <>
-                        <span
-                          className="spinner-border spinner-border-sm me-2"
-                          role="status"
-                          aria-hidden="true"
-                        />
+                        <span className="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true" />
                         Adding…
                       </>
                     ) : (
@@ -350,20 +294,14 @@ export default function IndRoSpareDetailPage() {
                       </>
                     )}
                   </button>
-                  <button
-                    className="btn btn-outline-primary rounded-pill"
-                    onClick={() => navigate("/industrial-spares")}
-                  >
+                  <button className="btn btn-outline-primary rounded-pill" onClick={() => navigate("/industrial-spares")}>
                     Continue Shopping
                   </button>
                 </div>
 
                 <div className="mt-4">
                   <h6 className="fw-bold">Delivery & Returns</h6>
-                  <p className="text-muted mb-0">
-                    Delivered within 5–10 business days. Bulk orders may require
-                    extended lead time.
-                  </p>
+                  <p className="text-muted mb-0">Delivered within 5–10 business days. Bulk orders may require extended lead time.</p>
                 </div>
 
                 <div className="mt-4 text-muted small">
