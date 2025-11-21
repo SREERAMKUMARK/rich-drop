@@ -1,12 +1,10 @@
 // client/src/WaterDispenserPage.jsx
-import axios from "axios";
 import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { FaStar } from "react-icons/fa";
 import { Link, useNavigate } from "react-router-dom";
-import makeUrl from "./utils/makeUrl"; // <-- use the shared utility
-
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3001";
+import api from "./api"; // use central axios instance (VITE_API_URL)
+import makeUrl from "./utils/makeUrl"; // shared normalization
 
 /**
  * WaterDispenserPage
@@ -24,8 +22,8 @@ export default function WaterDispenserPage() {
   const load = async () => {
     setLoading(true);
     try {
-      // The publicProducts route returns { items, meta } or an array.
-      const res = await axios.get(`${API_BASE}/api/products/water-dispenser`);
+      // Use shared api so deployed baseURL is correct
+      const res = await api.get("/api/products/water-dispenser");
       const data = res.data;
       const list = Array.isArray(data) ? data : data?.items || [];
 
@@ -55,7 +53,12 @@ export default function WaterDispenserPage() {
 
       setProducts(normalized);
     } catch (err) {
-      console.error("Failed to load water dispenser products:", err);
+      // show useful debug info in console (status / body when available)
+      console.error(
+        "Failed to load water dispenser products:",
+        err?.response?.status,
+        err?.response?.data || err?.message || err
+      );
       setProducts([]);
     } finally {
       setLoading(false);
