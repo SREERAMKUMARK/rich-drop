@@ -13,14 +13,14 @@ const VITE_CLOUDINARY_BASE =
   (import.meta && import.meta.env && import.meta.env.VITE_CLOUDINARY_BASE) || "";
 
 /* Normalized bases (no trailing slash) */
-const API_BASE = VITE_API_BASE ? VITE_API_BASE.replace(/\/+$/, "") : "";
-const UPLOADS_BASE_RAW = VITE_UPLOADS_BASE ? VITE_UPLOADS_BASE.replace(/\/+$/, "") : "";
+const API_BASE = VITE_API_BASE ? VITE_API_BASE.replace(/\/\/+$/, "") : "";
+const UPLOADS_BASE_RAW = VITE_UPLOADS_BASE ? VITE_UPLOADS_BASE.replace(/\/\/+$/, "") : "";
 const UPLOADS_BASE = UPLOADS_BASE_RAW || (API_BASE ? `${API_BASE}/uploads` : "");
 
 /* helper to safely join base + path (avoid duplicate slashes) */
 function joinNoDuplicate(base, path) {
   if (!base) return path;
-  const b = String(base).replace(/\/+$/, "");
+  const b = String(base).replace(/\/\/+$/, "");
   const p = String(path).replace(/^\/+/, "");
   return `${b}/${p}`;
 }
@@ -60,32 +60,32 @@ export default function makeUrl(u) {
     if (s.startsWith("/uploads/")) {
       if (UPLOADS_BASE) {
         // If UPLOADS_BASE already ends with /uploads we avoid duplication
-        const uploadsBaseNormalized = UPLOADS_BASE.replace(/\/+$/, "");
+        const uploadsBaseNormalized = UPLOADS_BASE.replace(/\/\/+$/, "");
         if (uploadsBaseNormalized.toLowerCase().endsWith("/uploads")) {
           return uploadsBaseNormalized + s.replace(/^\/uploads/, "");
         }
         return uploadsBaseNormalized + s;
       }
       // fallback: resolve against origin
-      return window.location.origin.replace(/\/+$/, "") + s;
+      return window.location.origin.replace(/\/\/+$/, "") + s;
     }
 
     // non-uploads absolute path: prefer API_BASE if set
-    if (API_BASE) return API_BASE.replace(/\/+$/, "") + s;
-    return window.location.origin.replace(/\/+$/, "") + s;
+    if (API_BASE) return API_BASE.replace(/\/\/+$/, "") + s;
+    return window.location.origin.replace(/\/\/+$/, "") + s;
   }
 
   // if starts with "uploads/" treat like "/uploads/..."
   if (s.startsWith("uploads/")) {
     const normalized = `/${s}`;
     if (UPLOADS_BASE) {
-      const uploadsBaseNormalized = UPLOADS_BASE.replace(/\/+$/, "");
+      const uploadsBaseNormalized = UPLOADS_BASE.replace(/\/\/+$/, "");
       if (uploadsBaseNormalized.toLowerCase().endsWith("/uploads")) {
         return uploadsBaseNormalized + normalized.replace(/^\/uploads/, "");
       }
       return uploadsBaseNormalized + normalized;
     }
-    return window.location.origin.replace(/\/+$/, "") + normalized;
+    return window.location.origin.replace(/\/\/+$/, "") + normalized;
   }
 
   // Bare filename or relative path (no leading slash, no protocol)
@@ -102,5 +102,5 @@ export default function makeUrl(u) {
   }
 
   // Last fallback: assume uploads path on current origin
-  return joinNoDuplicate(window.location.origin.replace(/\/+$/, ""), `/uploads/${s}`);
+  return joinNoDuplicate(window.location.origin.replace(/\/\/+$/, ""), `/uploads/${s}`);
 }
