@@ -1,3 +1,4 @@
+// client/src/admin/AdminProducts.jsx
 import { useEffect, useRef, useState } from "react";
 import api from "../api";
 import socket from "../socket";
@@ -50,7 +51,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
   };
 
   const [form, setForm] = useState(initial);
-  const [existingImages, setExistingImages] = useState([]); // raw server strings
+  const [existingImages, setExistingImages] = useState([]); // raw server strings or absolute URLs
   const [newFiles, setNewFiles] = useState([]); // File[]
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
