@@ -1,518 +1,430 @@
-// client/src/admin/AdminProducts.jsx
-import { useEffect, useRef, useState } from "react";
-import api from "../api";
-import socket from "../socket";
-import makeUrl from "../utils/makeUrl";
-import AdminLayout from "./AdminLayout";
+// server/routes/adminProducts.js
+const express = require("express");
+const router = express.Router();
+const path = require("path");
+const fs = require("fs");
+const multer = require("multer");
+const mongoose = require("mongoose");
+require("dotenv").config();
+
+// Safe require helper (same pattern you used elsewhere)
+function safeRequire(modelName) {
+  try {
+    const full = path.join(__dirname, "..", "models", modelName);
+    if (fs.existsSync(full + ".js") || fs.existsSync(full)) {
+      return require(full);
+    }
+  } catch (err) {
+    console.warn("safeRequire failed for", modelName, err && err.message);
+  }
+  return null;
+}
+
+const Product = safeRequire("Product");
+
+// attempt to load requireAuth middleware; fallback to no-op if missing
+let requireAuth = (req, res, next) => next();
+try {
+  // eslint-disable-next-line global-require
+  const m = require("../middleware/auth");
+  if (m && m.requireAuth) requireAuth = m.requireAuth;
+} catch (e) {
+  // no-op
+}
+
+// helper: ensure "admin" role if req.user exists
+function requireAdmin(req, res, next) {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ error: "Authentication required" });
+    }
+    if (req.user.role === "admin" || req.user.isAdmin) return next();
+    return res.status(403).json({ error: "Admin access required" });
+  } catch (e) {
+    return res.status(500).json({ error: "Server error" });
+  }
+}
+
+// create uploads folder for product images
+const UPLOAD_DIR = path.join(process.cwd(), "uploads", "products");
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+
+// multer storage config (disk)
+const storage = multer.diskStorage({
+  destination: function (req, file, cb) {
+    cb(null, UPLOAD_DIR);
+  },
+  filename: function (req, file, cb) {
+    const safeName = (file.originalname || "file")
+      .replace(/[^a-z0-9.\-_]/gi, "_")
+      .slice(0, 200);
+    const name = `${Date.now()}-${Math.round(Math.random() * 1e9)}-${safeName}`;
+    cb(null, name);
+  },
+});
+
+// File filter: accept image MIME types
+function fileFilter(req, file, cb) {
+  if (!file || !file.mimetype || !file.mimetype.startsWith("image/")) {
+    return cb(new Error("Only image files are allowed for product images"), false);
+  }
+  cb(null, true);
+}
+
+const upload = multer({
+  storage,
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB per file
+  fileFilter,
+});
+
+// realtime helper: prefer utils/realtime(req.app) if present
+function getRealtime(app) {
+  try {
+    const rtPath = path.join(__dirname, "..", "utils", "realtime");
+    if (fs.existsSync(rtPath + ".js") || fs.existsSync(rtPath)) {
+      const realtime = require(rtPath)(app);
+      if (realtime) return realtime;
+    }
+  } catch (e) {
+    // ignore
+  }
+
+  const io = app && app.get ? app.get("io") : null;
+  if (io) {
+    return {
+      emitToAdmins: (ev, payload) => {
+        try {
+          io.to("admins").emit(ev, payload);
+        } catch (e) {
+          console.warn("emitToAdmins failed", e && e.message);
+        }
+      },
+      emitToAll: (ev, payload) => {
+        try {
+          io.emit(ev, payload);
+        } catch (e) {
+          console.warn("emitToAll failed", e && e.message);
+        }
+      },
+    };
+  }
+  return null;
+}
+
+// Helper: remove local files by path array (input array of file names or absolute paths)
+async function removeFiles(files = []) {
+  for (const file of files) {
+    try {
+      const full = path.isAbsolute(file)
+        ? file
+        : path.join(UPLOAD_DIR, path.basename(file));
+      if (fs.existsSync(full)) fs.unlinkSync(full);
+    } catch (err) {
+      console.warn("removeFiles error", err && err.message);
+    }
+  }
+}
+
+// Helper: convert stored file name -> public path served from /uploads/products/...
+function productImagePathFilename(filename) {
+  if (!filename) return null;
+  return `/uploads/products/${path.basename(filename)}`;
+}
 
 /**
- * Enhanced AdminProducts
- * - Prefers client-side cloudinaryUpload if available (uploads files to Cloudinary and saves product with absolute URLs)
- * - Falls back to multipart/form-data file upload to server when cloudinaryUpload not available
- *
- * To enable Cloudinary flow: create client/src/utils/cloudinaryUpload.js
- * export default async function cloudinaryUpload(file) { ... } -> returns secure absolute URL string
+ * normalizeImage
+ * - if value starts with '/uploads/' -> keep as-is
+ * - if absolute URL -> extract basename and return '/uploads/products/<basename>'
+ * - if bare filename or uploads/.. -> make '/uploads/products/<basename>'
  */
+function normalizeImage(u) {
+  if (!u) return u;
+  const s = String(u).trim();
+  if (s === "") return s;
 
-const CATEGORY_OPTIONS = [
-  { slug: "domestic-ro", label: "Domestic RO System" },
-  { slug: "domestic-spares", label: "Domestic Spares" },
-  { slug: "industrial-ro", label: "Industrial RO System" },
-  { slug: "industrial-spares", label: "Industrial Spares" },
-  { slug: "water-dispenser", label: "Water Dispenser" },
-  { slug: "other-products", label: "Other Products" },
-  { slug: "offer-products", label: "Offer Products" },
-  { slug: "builder-step-2", label: "RO Builder — Step 2" },
-  { slug: "builder-step-3", label: "RO Builder — Step 3" },
-];
+  if (s.startsWith("/uploads/")) return s;
 
-function ensureArrayImages(product) {
-  const p = { ...product };
-  if (Array.isArray(p.images)) {
-    p.images = p.images.slice();
-    p.image = p.image || p.images[0] || "";
-  } else if (p.image && typeof p.image === "string") {
-    p.images = [p.image];
-  } else {
-    p.images = [];
-    p.image = "";
+  // If absolute or protocol-relative url -> extract basename
+  if (/^(https?:)?\/\//i.test(s)) {
+    try {
+      // using URL to parse path
+      const parsed = new URL(s.startsWith("//") ? `${(process.env.APP_ORIGIN || "http://example.com").split("//")[0]}:${""}${s}` : s);
+      const basename = path.basename(parsed.pathname || s);
+      return `/uploads/products/${basename}`;
+    } catch (e) {
+      const basename = path.basename(s);
+      if (basename) return `/uploads/products/${basename}`;
+    }
   }
-  return p;
+
+  if (s.startsWith("uploads/")) return `/${s}`;
+
+  return `/uploads/products/${path.basename(s)}`;
 }
 
-/* ProductFormModal */
-function ProductFormModal({ show, onClose, product, onSaved }) {
-  const initial = {
-    name: "",
-    description: "",
-    price: "",
-    stock: 0,
-    category: CATEGORY_OPTIONS[0].slug,
-  };
+// Build request origin - prefer process.env.APP_ORIGIN if defined, otherwise derive from req
+function getRequestOrigin(req) {
+  const configured = (process.env.APP_ORIGIN || "").trim();
+  if (configured) return configured.replace(/\/+$/, "");
+  if (req && req.protocol && req.get) {
+    const host = req.get("host");
+    if (host) return `${req.protocol}://${host}`.replace(/\/+$/, "");
+  }
+  return `http://localhost:${process.env.PORT || 3001}`;
+}
 
-  const [form, setForm] = useState(initial);
-  const [existingImages, setExistingImages] = useState([]); // raw server strings or absolute URLs
-  const [newFiles, setNewFiles] = useState([]); // File[]
-  const [saving, setSaving] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const cloudinaryRef = useRef(null);
+// Normalize product object (returns shallow copy).
+// By default returns relative '/uploads/...' paths.
+// If options.absolute = true, convert those to absolute URLs using APP_ORIGIN or request host.
+function normalizeProduct(p, req = null, options = { absolute: false }) {
+  if (!p) return p;
+  const copy = { ...p };
 
-  // Try to import cloudinaryUpload dynamically (so the file can be optional)
-  useEffect(() => {
-    let mounted = true;
-    (async () => {
-      try {
-        const mod = await import("../utils/cloudinaryUpload").catch(() => null);
-        if (mounted) cloudinaryRef.current = mod ? mod.default : null;
-      } catch {
-        cloudinaryRef.current = null;
-      }
-    })();
-    return () => (mounted = false);
-  }, []);
-
-  useEffect(() => {
-    if (!product) {
-      setForm(initial);
-      setExistingImages([]);
+  try {
+    if (Array.isArray(copy.images) && copy.images.length) {
+      copy.images = copy.images.map((u) => normalizeImage(u));
     } else {
-      setForm({
-        name: product.name || "",
-        description: product.description || "",
-        price: product.price ?? "",
-        stock: product.stock ?? 0,
-        category: product.category || CATEGORY_OPTIONS[0].slug,
-      });
-
-      let imgs = [];
-      if (Array.isArray(product.images)) imgs = product.images.slice();
-      else if (product.image && typeof product.image === "string") imgs = [product.image];
-      setExistingImages(imgs);
+      copy.images = Array.isArray(copy.images) ? copy.images : [];
     }
-    setNewFiles([]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [product]);
 
-  if (!show) return null;
+    if (copy.image && typeof copy.image === "string") {
+      copy.image = normalizeImage(copy.image);
+    } else if (!copy.image && copy.images && copy.images.length) {
+      copy.image = copy.images[0];
+    }
 
-  const handleFiles = (e) => {
-    const files = Array.from(e.target.files || []);
-    setNewFiles(files);
-  };
+    // price/stock defaults
+    copy.price = typeof copy.price !== "undefined" ? copy.price : copy.mrp ?? 0;
+    copy.stock = typeof copy.stock !== "undefined" ? copy.stock : 0;
 
-  const removeExisting = (url) => {
-    setExistingImages((s) => s.filter((u) => u !== url));
-  };
-
-  async function uploadFilesToCloudinary(files) {
-    const uploader = cloudinaryRef.current;
-    if (!uploader) return null;
-    const uploaded = [];
-    for (const f of files) {
-      try {
-        const url = await uploader(f);
-        if (url) uploaded.push(url);
-      } catch (err) {
-        console.warn("cloudinary upload failed for file", f.name, err);
+    // if absolute requested, build absolute URLs
+    if (options && options.absolute) {
+      const origin = getRequestOrigin(req);
+      if (copy.image && typeof copy.image === "string") {
+        copy.image = origin + (copy.image.startsWith("/") ? copy.image : `/${copy.image}`);
+      }
+      if (Array.isArray(copy.images)) {
+        copy.images = copy.images.map((im) =>
+          im ? origin + (im.startsWith("/") ? im : `/${im}`) : im
+        );
       }
     }
-    return uploaded;
+  } catch (e) {
+    console.warn("normalizeProduct error", e && e.message);
   }
-
-  const submit = async (e) => {
-    e.preventDefault();
-    setSaving(true);
-    setUploading(false);
-
-    // Use cloudinaryUpload flow if available
-    const useCloudinary = Boolean(cloudinaryRef.current);
-
-    try {
-      if (useCloudinary) {
-        setUploading(true);
-        // 1) upload newFiles to Cloudinary client-side -> get URLs
-        const uploadedUrls = (await uploadFilesToCloudinary(newFiles)) || [];
-
-        // 2) Build payload: existingImages + uploadedUrls are the images we want to save
-        const imagesToSave = (existingImages || []).concat(uploadedUrls || []);
-
-        const payload = {
-          name: form.name,
-          description: form.description,
-          price: Number(form.price || 0),
-          stock: Number(form.stock || 0),
-          category: form.category,
-          image: imagesToSave[0] || "",
-          images: imagesToSave,
-        };
-
-        // If editing, call update endpoint (JSON)
-        let res;
-        if (product && product._id) {
-          res = await api.put(`/api/admin/products/${product._id}`, payload);
-        } else {
-          res = await api.post("/api/admin/products", payload);
-        }
-
-        onSaved && onSaved(res.data);
-        onClose();
-        return;
-      }
-
-      // FALLBACK: server-side multipart handling (legacy path)
-      const fd = new FormData();
-      fd.append("name", form.name);
-      fd.append("description", form.description);
-      fd.append("price", form.price);
-      fd.append("stock", form.stock);
-      fd.append("category", form.category || CATEGORY_OPTIONS[0].slug);
-
-      newFiles.forEach((f) => fd.append("images", f));
-
-      // tell server which of the original product images were removed
-      if (product && Array.isArray(product.images)) {
-        const toRemove = (product.images || []).filter((u) => !existingImages.includes(u));
-        if (toRemove.length) fd.append("removeImages", toRemove.join(","));
-      } else if (product && product.image && !Array.isArray(product.images)) {
-        if (!existingImages.includes(product.image)) {
-          fd.append("removeImages", product.image);
-        }
-      }
-
-      let res;
-      if (product && product._id) {
-        res = await api.put(`/api/admin/products/${product._id}`, fd, {
-          headers: { "Content-Type": "multipart/form-data" },
-        });
-      } else {
-        res = await api.post("/api/admin/products", fd, {
-          headers: { "Content-Type": "multipart/form-data" },
-        });
-      }
-
-      onSaved && onSaved(res.data);
-      onClose();
-    } catch (err) {
-      console.error("save product error", err);
-      const msg =
-        err?.response?.data?.error ||
-        (err?.response?.data && JSON.stringify(err.response.data)) ||
-        err?.message ||
-        "Failed to save product";
-      alert(msg);
-    } finally {
-      setSaving(false);
-      setUploading(false);
-      setNewFiles([]);
-    }
-  };
-
-  return (
-    <div className="modal show d-block" tabIndex={-1} role="dialog" onClick={onClose} aria-modal="true">
-      <div className="modal-dialog modal-lg modal-dialog-centered" role="document" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-content shadow-sm">
-          <div className="modal-header">
-            <h5 className="modal-title">{product ? "Edit product" : "Add product"}</h5>
-            <button type="button" className="btn-close" aria-label="Close" onClick={onClose} />
-          </div>
-
-          <form onSubmit={submit}>
-            <div className="modal-body">
-              <div className="mb-3">
-                <label className="form-label small">Name</label>
-                <input className="form-control" required value={form.name} onChange={(e) => setForm((s) => ({ ...s, name: e.target.value }))} aria-label="Product name" />
-              </div>
-
-              <div className="mb-3">
-                <label className="form-label small">Description</label>
-                <textarea className="form-control" rows={3} value={form.description} onChange={(e) => setForm((s) => ({ ...s, description: e.target.value }))} aria-label="Product description" />
-              </div>
-
-              <div className="row g-3 mb-3">
-                <div className="col-md-3">
-                  <label className="form-label small">Price</label>
-                  <input className="form-control" type="number" min="0" required value={form.price} onChange={(e) => setForm((s) => ({ ...s, price: e.target.value }))} aria-label="Price" />
-                </div>
-
-                <div className="col-md-3">
-                  <label className="form-label small">Stock</label>
-                  <input className="form-control" type="number" min="0" value={form.stock} onChange={(e) => setForm((s) => ({ ...s, stock: e.target.value }))} aria-label="Stock" />
-                </div>
-
-                <div className="col-md-6">
-                  <label className="form-label small">Category</label>
-                  <select className="form-select" value={form.category} onChange={(e) => setForm((s) => ({ ...s, category: e.target.value }))} aria-label="Category">
-                    {CATEGORY_OPTIONS.map((c) => (
-                      <option key={c.slug} value={c.slug}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="mb-3">
-                <label className="form-label small">Existing images</label>
-                <div className="d-flex flex-wrap gap-2">
-                  {existingImages.length === 0 && <div className="text-muted small">No existing images</div>}
-                  {existingImages.map((u) => (
-                    <div key={u} className="card p-1" style={{ width: 120 }}>
-                      <img src={makeUrl(u)} alt="" className="img-fluid rounded" style={{ height: 80, objectFit: "cover", width: "100%" }} onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = "/placeholder.png"; }} />
-                      <div className="mt-2 d-flex justify-content-between">
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => removeExisting(u)}>
-                          Remove
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="mb-1">
-                <label className="form-label small">Upload images (new)</label>
-                <input className="form-control" type="file" multiple accept="image/*" onChange={handleFiles} aria-label="Upload images" />
-                <div className="mt-2 small text-muted">{newFiles.length > 0 ? newFiles.map((f) => f.name).join(", ") : "No files selected"}</div>
-                {cloudinaryRef.current ? (
-                  <div className="form-text">Files will be uploaded to Cloudinary (client-side) before saving.</div>
-                ) : (
-                  <div className="form-text">Files will be sent via multipart/form-data to the server (fallback).</div>
-                )}
-                {uploading && <div className="mt-2 small text-muted">Uploading files... please wait</div>}
-              </div>
-            </div>
-
-            <div className="modal-footer">
-              <button type="button" className="btn btn-outline-secondary" onClick={onClose} disabled={saving || uploading}>
-                Cancel
-              </button>
-              <button className="btn btn-primary" disabled={saving || uploading}>
-                {saving || uploading ? "Saving..." : "Save product"}
-              </button>
-            </div>
-          </form>
-        </div>
-      </div>
-    </div>
-  );
+  return copy;
 }
 
-/* Main AdminProducts component */
-export default function AdminProducts() {
-  const [products, setProducts] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [showModal, setShowModal] = useState(false);
-  const [editing, setEditing] = useState(null);
+// ---------- ROUTES ----------
 
-  const productsRef = useRef([]);
-  productsRef.current = products;
+// GET /api/admin/products - list all products
+// If client passes ?absolute=true we will return absolute image URLs.
+router.get("/", requireAuth, requireAdmin, async (req, res) => {
+  try {
+    if (!Product) return res.status(500).json({ error: "Product model missing" });
 
-  const normalizeList = (list) => {
-    if (!Array.isArray(list)) return [];
-    return list.map((p) => ensureArrayImages(p));
-  };
-
-  const load = async () => {
-    setLoading(true);
-    try {
-      const res = await api.get("/api/admin/products");
-      const list = Array.isArray(res.data) ? res.data : [];
-      setProducts(normalizeList(list));
-    } catch (err) {
-      console.warn("Failed to load products", err);
-      alert("Failed to load products");
-      setProducts([]);
-    } finally {
-      setLoading(false);
+    const q = {};
+    if (req.query.category) q.category = req.query.category;
+    if (req.query.q) {
+      const re = new RegExp(req.query.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+      q.$or = [{ name: re }, { description: re }, { category: re }];
     }
-  };
 
-  useEffect(() => {
-    load();
+    const list = await Product.find(q).sort({ createdAt: -1 }).lean();
+    const absolute = String(req.query.absolute || "").toLowerCase() === "true";
+    const norm = list.map((p) => normalizeProduct(p, req, { absolute }));
 
-    const handle = (payload) => {
-      try {
-        if (!payload) return;
-        const action = payload.action;
-        const product = payload.product;
-        if (!action) return;
+    return res.json(norm);
+  } catch (err) {
+    console.error("GET /api/admin/products error:", err && err.stack ? err.stack : err);
+    return res.status(500).json({ error: "Server error" });
+  }
+});
 
-        setProducts((prev) => {
-          if (action === "added") {
-            if (!product) return prev;
-            if (prev.find((p) => p._id === product._id)) return prev;
-            return [ensureArrayImages(product), ...prev];
-          }
-          if (action === "updated") {
-            if (!product) return prev;
-            return prev.map((p) => (p._id === product._id ? ensureArrayImages(product) : p));
-          }
-          if (action === "removed") {
-            if (!product) return prev;
-            return prev.filter((p) => p._id !== product._id);
-          }
-          return prev;
-        });
-      } catch (e) {
-        console.warn("Realtime product change handler error", e);
+// POST /api/admin/products - create product (multipart form: images[])
+router.post(
+  "/",
+  requireAuth,
+  requireAdmin,
+  upload.array("images", 8),
+  async (req, res) => {
+    try {
+      if (!Product) return res.status(500).json({ error: "Product model missing" });
+
+      const fields = req.body || {};
+      const files = req.files || [];
+
+      const productData = {
+        name: fields.name || fields.title || "Untitled product",
+        description: fields.description || "",
+        price: fields.price ? Number(fields.price) : fields.mrp ? Number(fields.mrp) : 0,
+        mrp: fields.mrp ? Number(fields.mrp) : undefined,
+        stock: fields.stock ? Number(fields.stock) : 0,
+        category: fields.category || "",
+        brand: fields.brand || "",
+        rating: fields.rating ? Number(fields.rating) : undefined,
+        highlights: fields.highlights
+          ? Array.isArray(fields.highlights)
+            ? fields.highlights
+            : typeof fields.highlights === "string"
+            ? fields.highlights.split("|").map((s) => s.trim()).filter(Boolean)
+            : []
+          : [],
+        images: (files || []).map((f) => productImagePathFilename(f.filename)),
+      };
+
+      if (productData.images && productData.images.length) {
+        productData.image = productData.images[0];
+      } else if (fields.image) {
+        productData.image = /^\/uploads\//.test(fields.image) ? fields.image : productImagePathFilename(fields.image) || fields.image;
       }
-    };
+
+      const prod = new Product(productData);
+      await prod.save();
+
+      const outRaw = await Product.findById(prod._id).lean();
+      const absolute = String(req.query.absolute || "").toLowerCase() === "true";
+      const out = normalizeProduct(outRaw, req, { absolute });
+
+      // notify admins / frontend via realtime channel (send normalized product)
+      try {
+        const realtime = getRealtime(req.app);
+        if (realtime && typeof realtime.emitToAdmins === "function") {
+          realtime.emitToAdmins("admin:product:changed", { action: "added", product: out });
+        } else if (req.app && req.app.get("io")) {
+          req.app.get("io").emit("admin:product:changed", { action: "added", product: out });
+          req.app.get("io").emit("product:created", out);
+        }
+      } catch (e) {
+        console.warn("Realtime notify failed:", e && e.message);
+      }
+
+      return res.status(201).json(out);
+    } catch (err) {
+      console.error("POST /api/admin/products error:", err && err.stack ? err.stack : err);
+      return res.status(500).json({ error: "Server error" });
+    }
+  }
+);
+
+// PUT /api/admin/products/:id - update product (multipart, optional images[] and removeImages)
+router.put(
+  "/:id",
+  requireAuth,
+  requireAdmin,
+  upload.array("images", 8),
+  async (req, res) => {
+    try {
+      if (!Product) return res.status(500).json({ error: "Product model missing" });
+
+      const { id } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: "Invalid product id" });
+
+      const fields = req.body || {};
+      const files = req.files || [];
+      const product = await Product.findById(id);
+      if (!product) return res.status(404).json({ error: "Product not found" });
+
+      if (fields.name !== undefined) product.name = fields.name;
+      if (fields.description !== undefined) product.description = fields.description;
+      if (fields.price !== undefined) product.price = Number(fields.price);
+      if (fields.mrp !== undefined) product.mrp = Number(fields.mrp);
+      if (fields.stock !== undefined) product.stock = Number(fields.stock);
+      if (fields.category !== undefined) product.category = fields.category;
+      if (fields.brand !== undefined) product.brand = fields.brand;
+      if (fields.rating !== undefined) product.rating = Number(fields.rating);
+      if (fields.highlights !== undefined) {
+        product.highlights = Array.isArray(fields.highlights)
+          ? fields.highlights
+          : fields.highlights
+          ? fields.highlights.split("|").map((s) => s.trim()).filter(Boolean)
+          : [];
+      }
+
+      if (!Array.isArray(product.images)) product.images = [];
+      const newImagePaths = files.map((f) => productImagePathFilename(f.filename));
+      if (newImagePaths.length) product.images = [...newImagePaths, ...product.images];
+
+      if (fields.removeImages) {
+        const toRemove = Array.isArray(fields.removeImages) ? fields.removeImages : String(fields.removeImages).split(",").map((s) => s.trim()).filter(Boolean);
+        if (toRemove.length) {
+          product.images = (product.images || []).filter((u) => !toRemove.includes(u) && !toRemove.includes(path.basename(u)));
+          const basenames = toRemove.map((t) => path.basename(t));
+          const filesToUnlink = basenames.map((b) => path.join(UPLOAD_DIR, b));
+          await removeFiles(filesToUnlink);
+        }
+      }
+
+      if (fields.image) {
+        product.image = fields.image.startsWith("/uploads/") ? fields.image : productImagePathFilename(fields.image);
+      } else if ((!product.image || product.image === "") && product.images && product.images.length) {
+        product.image = product.images[0];
+      }
+
+      product.updatedAt = Date.now();
+      await product.save();
+
+      const outRaw = await Product.findById(product._id).lean();
+      const absolute = String(req.query.absolute || "").toLowerCase() === "true";
+      const out = normalizeProduct(outRaw, req, { absolute });
+
+      // realtime notify (send normalized product)
+      try {
+        const realtime = getRealtime(req.app);
+        if (realtime && typeof realtime.emitToAdmins === "function") {
+          realtime.emitToAdmins("admin:product:changed", { action: "updated", product: out });
+        } else if (req.app && req.app.get("io")) {
+          req.app.get("io").emit("admin:product:changed", { action: "updated", product: out });
+          req.app.get("io").emit("product:updated", out);
+        }
+      } catch (e) {
+        console.warn("Realtime notify failed:", e && e.message);
+      }
+
+      return res.json(out);
+    } catch (err) {
+      console.error("PUT /api/admin/products/:id error:", err && err.stack ? err.stack : err);
+      return res.status(500).json({ error: "Server error" });
+    }
+  }
+);
+
+// DELETE /api/admin/products/:id - delete product and associated images
+router.delete("/:id", requireAuth, requireAdmin, async (req, res) => {
+  try {
+    if (!Product) return res.status(500).json({ error: "Product model missing" });
+
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: "Invalid product id" });
+
+    const product = await Product.findById(id);
+    if (!product) return res.status(404).json({ error: "Product not found" });
+
+    const imagesToDelete = (product.images || []).map((u) => path.basename(u)).filter(Boolean);
+    if (product.image && typeof product.image === "string") imagesToDelete.push(path.basename(product.image));
+
+    await product.remove();
+
+    const filesToUnlink = imagesToDelete.map((b) => path.join(UPLOAD_DIR, b));
+    await removeFiles(filesToUnlink);
 
     try {
-      if (socket && typeof socket.on === "function") {
-        socket.on("admin:product:changed", handle);
+      const realtime = getRealtime(req.app);
+      if (realtime && typeof realtime.emitToAdmins === "function") {
+        realtime.emitToAdmins("admin:product:changed", { action: "removed", product: { _id: id } });
+      } else if (req.app && req.app.get("io")) {
+        req.app.get("io").emit("admin:product:changed", { action: "removed", product: { _id: id } });
+        req.app.get("io").emit("product:deleted", { _id: id });
       }
     } catch (e) {
-      console.warn("socket attach failed", e);
+      console.warn("Realtime notify failed:", e && e.message);
     }
 
-    return () => {
-      try {
-        if (socket && typeof socket.off === "function") {
-          socket.off("admin:product:changed", handle);
-        }
-      } catch (e) {}
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    return res.json({ success: true });
+  } catch (err) {
+    console.error("DELETE /api/admin/products/:id error:", err && err.stack ? err.stack : err);
+    return res.status(500).json({ error: "Server error" });
+  }
+});
 
-  const openAdd = () => {
-    setEditing(null);
-    setShowModal(true);
-  };
-
-  const openEdit = (p) => {
-    const normalized = ensureArrayImages(JSON.parse(JSON.stringify(p)));
-    setEditing(normalized);
-    setShowModal(true);
-  };
-
-  const onSaved = (p) => {
-    if (!p) {
-      load();
-      return;
-    }
-    setProducts((prev) => {
-      const found = prev.find((x) => x._id === p._id);
-      if (found) return prev.map((x) => (x._id === p._id ? ensureArrayImages(p) : x));
-      return [ensureArrayImages(p), ...prev];
-    });
-  };
-
-  const remove = async (p) => {
-    if (!window.confirm("Delete product?")) return;
-    try {
-      await api.delete(`/api/admin/products/${p._id}`);
-      setProducts((prev) => prev.filter((x) => x._id !== p._id));
-    } catch (err) {
-      console.error("Delete product error", err);
-      alert(err?.response?.data?.error || "Delete failed");
-    }
-  };
-
-  const duplicateProduct = (p) => {
-    const dup = ensureArrayImages(JSON.parse(JSON.stringify(p)));
-    dup._id = undefined;
-    dup.name = `${dup.name} (copy)`;
-    setEditing(dup);
-    setShowModal(true);
-  };
-
-  const labelFor = (slugOrLabel) => {
-    if (!slugOrLabel) return "—";
-    const found = CATEGORY_OPTIONS.find((c) => c.slug === slugOrLabel);
-    if (found) return found.label;
-    const byLabel = CATEGORY_OPTIONS.find((c) => c.label === slugOrLabel);
-    if (byLabel) return byLabel.label;
-    return slugOrLabel;
-  };
-
-  return (
-    <AdminLayout>
-      <div className="card p-3">
-        <div className="d-flex justify-content-between align-items-center mb-3">
-          <div>
-            <h5 className="mb-0">Products</h5>
-            <small className="text-muted">Add, edit and remove store products. Changes are propagated live.</small>
-          </div>
-          <div>
-            <button className="btn btn-sm btn-primary me-2" onClick={openAdd}>
-              Add product
-            </button>
-            <button className="btn btn-sm btn-outline-secondary" onClick={load}>
-              Refresh
-            </button>
-          </div>
-        </div>
-
-        {loading ? (
-          <div className="text-center py-4">
-            <div className="spinner-border text-primary" role="status" />
-          </div>
-        ) : products.length === 0 ? (
-          <div className="text-center text-muted py-4">No products</div>
-        ) : (
-          <div className="table-responsive">
-            <table className="table table-hover align-middle">
-              <thead className="table-light">
-                <tr>
-                  <th style={{ minWidth: 240 }}>Title</th>
-                  <th style={{ width: 110 }}>Price</th>
-                  <th style={{ width: 90 }}>Stock</th>
-                  <th style={{ minWidth: 140 }}>Images</th>
-                  <th style={{ width: 220 }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {products.map((p) => {
-                  const imgs = Array.isArray(p.images) ? p.images : p.image ? [p.image] : [];
-                  return (
-                    <tr key={p._id}>
-                      <td>
-                        <div className="fw-semibold">{p.name}</div>
-                        <div className="text-muted small">{labelFor(p.category)}</div>
-                      </td>
-                      <td>₹ {p.price}</td>
-                      <td>{p.stock}</td>
-                      <td>
-                        <div className="d-flex gap-2">
-                          {imgs.slice(0, 3).map((u, i) => (
-                            <img
-                              key={`${p._id}-${i}`}
-                              src={makeUrl(u)}
-                              alt={p.name || `product-${i}`}
-                              className="rounded"
-                              style={{ width: 56, height: 40, objectFit: "cover", border: "1px solid #eee" }}
-                              onError={(e) => {
-                                e.currentTarget.onerror = null;
-                                e.currentTarget.src = "/placeholder.png";
-                              }}
-                            />
-                          ))}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="d-flex gap-2">
-                          <button className="btn btn-sm btn-outline-primary" onClick={() => openEdit(p)}>
-                            Edit
-                          </button>
-                          <button className="btn btn-sm btn-outline-danger" onClick={() => remove(p)}>
-                            Delete
-                          </button>
-                          <button className="btn btn-sm btn-outline-secondary" onClick={() => duplicateProduct(p)}>
-                            Duplicate
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      <ProductFormModal show={showModal} onClose={() => setShowModal(false)} product={editing} onSaved={onSaved} />
-    </AdminLayout>
-  );
-}
+module.exports = router;
