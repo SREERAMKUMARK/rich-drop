@@ -27,7 +27,7 @@ export default async function cloudinaryUpload(file) {
     const data = await res.json();
 
     if (data.secure_url) {
-      return data.secure_url;  // FULL permanent Cloudinary URL
+      return data.secure_url; // FULL permanent Cloudinary URL
     }
 
     console.error("Cloudinary Upload Error:", data);
