@@ -6,15 +6,12 @@ import makeUrl from "../utils/makeUrl";
 import AdminLayout from "./AdminLayout";
 
 /**
- * AdminProducts (Bootstrap-styled, realtime)
+ * Enhanced AdminProducts
+ * - Prefers client-side cloudinaryUpload if available (uploads files to Cloudinary and saves product with absolute URLs)
+ * - Falls back to multipart/form-data file upload to server when cloudinaryUpload not available
  *
- * Uses shared makeUrl() so image URL resolution is consistent between admin and storefront.
- * Server can store images as:
- *  - absolute URLs (https://...), or
- *  - "/uploads/filename.jpg" or "uploads/filename.jpg", or
- *  - bare filename "filename.jpg"
- *
- * makeUrl() normalizes all those to usable browser URLs.
+ * To enable Cloudinary flow: create client/src/utils/cloudinaryUpload.js
+ * export default async function cloudinaryUpload(file) { ... } -> returns secure absolute URL string
  */
 
 const CATEGORY_OPTIONS = [
@@ -29,9 +26,7 @@ const CATEGORY_OPTIONS = [
   { slug: "builder-step-3", label: "RO Builder — Step 3" },
 ];
 
-/* ---------- helpers ---------- */
 function ensureArrayImages(product) {
-  // return a shallow copy with normalized images array + image string
   const p = { ...product };
   if (Array.isArray(p.images)) {
     p.images = p.images.slice();
@@ -45,20 +40,36 @@ function ensureArrayImages(product) {
   return p;
 }
 
-/* ---------- ProductFormModal (full form) ---------- */
+/* ProductFormModal */
 function ProductFormModal({ show, onClose, product, onSaved }) {
   const initial = {
     name: "",
     description: "",
     price: "",
-    stock: "",
+    stock: 0,
     category: CATEGORY_OPTIONS[0].slug,
   };
 
   const [form, setForm] = useState(initial);
   const [existingImages, setExistingImages] = useState([]); // raw server strings
-  const [newFiles, setNewFiles] = useState([]);
+  const [newFiles, setNewFiles] = useState([]); // File[]
   const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const cloudinaryRef = useRef(null);
+
+  // Try to import cloudinaryUpload dynamically (so the file can be optional)
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const mod = await import("../utils/cloudinaryUpload").catch(() => null);
+        if (mounted) cloudinaryRef.current = mod ? mod.default : null;
+      } catch {
+        cloudinaryRef.current = null;
+      }
+    })();
+    return () => (mounted = false);
+  }, []);
 
   useEffect(() => {
     if (!product) {
@@ -73,11 +84,9 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
         category: product.category || CATEGORY_OPTIONS[0].slug,
       });
 
-      // product may have images[] or image string; store original strings (will be previewed with makeUrl)
       let imgs = [];
       if (Array.isArray(product.images)) imgs = product.images.slice();
-      else if (product.image && typeof product.image === "string")
-        imgs = [product.image];
+      else if (product.image && typeof product.image === "string") imgs = [product.image];
       setExistingImages(imgs);
     }
     setNewFiles([]);
@@ -87,17 +96,68 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
   if (!show) return null;
 
   const handleFiles = (e) => {
-    setNewFiles(Array.from(e.target.files || []));
+    const files = Array.from(e.target.files || []);
+    setNewFiles(files);
   };
 
   const removeExisting = (url) => {
     setExistingImages((s) => s.filter((u) => u !== url));
   };
 
+  async function uploadFilesToCloudinary(files) {
+    const uploader = cloudinaryRef.current;
+    if (!uploader) return null;
+    const uploaded = [];
+    for (const f of files) {
+      try {
+        const url = await uploader(f);
+        if (url) uploaded.push(url);
+      } catch (err) {
+        console.warn("cloudinary upload failed for file", f.name, err);
+      }
+    }
+    return uploaded;
+  }
+
   const submit = async (e) => {
     e.preventDefault();
     setSaving(true);
+    setUploading(false);
+
+    // Use cloudinaryUpload flow if available
+    const useCloudinary = Boolean(cloudinaryRef.current);
+
     try {
+      if (useCloudinary) {
+        setUploading(true);
+        // 1) upload newFiles to Cloudinary client-side -> get URLs
+        const uploadedUrls = await uploadFilesToCloudinary(newFiles);
+        // 2) Build payload: existingImages + uploadedUrls are the images we want to save
+        const imagesToSave = (existingImages || []).concat(uploadedUrls || []);
+        const payload = {
+          name: form.name,
+          description: form.description,
+          price: Number(form.price || 0),
+          stock: Number(form.stock || 0),
+          category: form.category,
+          image: imagesToSave[0] || "",
+          images: imagesToSave,
+        };
+
+        // If editing, call update endpoint (JSON)
+        let res;
+        if (product && product._id) {
+          res = await api.put(`/api/admin/products/${product._id}`, payload);
+        } else {
+          res = await api.post("/api/admin/products", payload);
+        }
+
+        onSaved && onSaved(res.data);
+        onClose();
+        return;
+      }
+
+      // FALLBACK: server-side multipart handling (legacy path)
       const fd = new FormData();
       fd.append("name", form.name);
       fd.append("description", form.description);
@@ -107,15 +167,12 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
 
       newFiles.forEach((f) => fd.append("images", f));
 
+      // tell server which of the original product images were removed
       if (product && Array.isArray(product.images)) {
-        // server-stored originals minus ones user removed
-        const toRemove = (product.images || []).filter(
-          (u) => !existingImages.includes(u)
-        );
+        const toRemove = (product.images || []).filter((u) => !existingImages.includes(u));
         if (toRemove.length) fd.append("removeImages", toRemove.join(","));
       } else if (product && product.image && !Array.isArray(product.images)) {
         if (!existingImages.includes(product.image)) {
-          // removed primary image: notify server by removeImages with basename or original path
           fd.append("removeImages", product.image);
         }
       }
@@ -143,23 +200,14 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
       alert(msg);
     } finally {
       setSaving(false);
+      setUploading(false);
       setNewFiles([]);
     }
   };
 
   return (
-    <div
-      className="modal show d-block"
-      tabIndex={-1}
-      role="dialog"
-      onClick={onClose}
-      aria-modal="true"
-    >
-      <div
-        className="modal-dialog modal-lg modal-dialog-centered"
-        role="document"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <div className="modal show d-block" tabIndex={-1} role="dialog" onClick={onClose} aria-modal="true">
+      <div className="modal-dialog modal-lg modal-dialog-centered" role="document" onClick={(e) => e.stopPropagation()}>
         <div className="modal-content shadow-sm">
           <div className="modal-header">
             <h5 className="modal-title">{product ? "Edit product" : "Add product"}</h5>
@@ -168,65 +216,30 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
 
           <form onSubmit={submit}>
             <div className="modal-body">
-              {/* Name */}
               <div className="mb-3">
                 <label className="form-label small">Name</label>
-                <input
-                  className="form-control"
-                  required
-                  value={form.name}
-                  onChange={(e) => setForm((s) => ({ ...s, name: e.target.value }))}
-                  aria-label="Product name"
-                />
+                <input className="form-control" required value={form.name} onChange={(e) => setForm((s) => ({ ...s, name: e.target.value }))} aria-label="Product name" />
               </div>
 
-              {/* Description */}
               <div className="mb-3">
                 <label className="form-label small">Description</label>
-                <textarea
-                  className="form-control"
-                  rows={3}
-                  value={form.description}
-                  onChange={(e) => setForm((s) => ({ ...s, description: e.target.value }))}
-                  aria-label="Product description"
-                />
+                <textarea className="form-control" rows={3} value={form.description} onChange={(e) => setForm((s) => ({ ...s, description: e.target.value }))} aria-label="Product description" />
               </div>
 
-              {/* Price / Stock / Category */}
               <div className="row g-3 mb-3">
                 <div className="col-md-3">
                   <label className="form-label small">Price</label>
-                  <input
-                    className="form-control"
-                    type="number"
-                    min="0"
-                    required
-                    value={form.price}
-                    onChange={(e) => setForm((s) => ({ ...s, price: e.target.value }))}
-                    aria-label="Price"
-                  />
+                  <input className="form-control" type="number" min="0" required value={form.price} onChange={(e) => setForm((s) => ({ ...s, price: e.target.value }))} aria-label="Price" />
                 </div>
 
                 <div className="col-md-3">
                   <label className="form-label small">Stock</label>
-                  <input
-                    className="form-control"
-                    type="number"
-                    min="0"
-                    value={form.stock}
-                    onChange={(e) => setForm((s) => ({ ...s, stock: e.target.value }))}
-                    aria-label="Stock"
-                  />
+                  <input className="form-control" type="number" min="0" value={form.stock} onChange={(e) => setForm((s) => ({ ...s, stock: e.target.value }))} aria-label="Stock" />
                 </div>
 
                 <div className="col-md-6">
                   <label className="form-label small">Category</label>
-                  <select
-                    className="form-select"
-                    value={form.category}
-                    onChange={(e) => setForm((s) => ({ ...s, category: e.target.value }))}
-                    aria-label="Category"
-                  >
+                  <select className="form-select" value={form.category} onChange={(e) => setForm((s) => ({ ...s, category: e.target.value }))} aria-label="Category">
                     {CATEGORY_OPTIONS.map((c) => (
                       <option key={c.slug} value={c.slug}>
                         {c.label}
@@ -236,23 +249,13 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                 </div>
               </div>
 
-              {/* Existing images (preview & remove) */}
               <div className="mb-3">
                 <label className="form-label small">Existing images</label>
                 <div className="d-flex flex-wrap gap-2">
                   {existingImages.length === 0 && <div className="text-muted small">No existing images</div>}
                   {existingImages.map((u) => (
                     <div key={u} className="card p-1" style={{ width: 120 }}>
-                      <img
-                        src={makeUrl(u)}
-                        alt=""
-                        className="img-fluid rounded"
-                        style={{ height: 80, objectFit: "cover", width: "100%" }}
-                        onError={(e) => {
-                          e.currentTarget.onerror = null;
-                          e.currentTarget.src = "/placeholder.png";
-                        }}
-                      />
+                      <img src={makeUrl(u)} alt="" className="img-fluid rounded" style={{ height: 80, objectFit: "cover", width: "100%" }} onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = "/placeholder.png"; }} />
                       <div className="mt-2 d-flex justify-content-between">
                         <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => removeExisting(u)}>
                           Remove
@@ -263,20 +266,25 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
                 </div>
               </div>
 
-              {/* Upload new images */}
               <div className="mb-1">
                 <label className="form-label small">Upload images (new)</label>
                 <input className="form-control" type="file" multiple accept="image/*" onChange={handleFiles} aria-label="Upload images" />
                 <div className="mt-2 small text-muted">{newFiles.length > 0 ? newFiles.map((f) => f.name).join(", ") : "No files selected"}</div>
+                {cloudinaryRef.current ? (
+                  <div className="form-text">Files will be uploaded to Cloudinary (client-side) before saving.</div>
+                ) : (
+                  <div className="form-text">Files will be sent via multipart/form-data to the server (fallback).</div>
+                )}
+                {uploading && <div className="mt-2 small text-muted">Uploading files... please wait</div>}
               </div>
             </div>
 
             <div className="modal-footer">
-              <button type="button" className="btn btn-outline-secondary" onClick={onClose} disabled={saving}>
+              <button type="button" className="btn btn-outline-secondary" onClick={onClose} disabled={saving || uploading}>
                 Cancel
               </button>
-              <button className="btn btn-primary" disabled={saving}>
-                {saving ? "Saving..." : "Save product"}
+              <button className="btn btn-primary" disabled={saving || uploading}>
+                {saving || uploading ? "Saving..." : "Save product"}
               </button>
             </div>
           </form>
@@ -286,7 +294,7 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
   );
 }
 
-/* ---------- main AdminProducts component ---------- */
+/* Main AdminProducts component */
 export default function AdminProducts() {
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -321,23 +329,23 @@ export default function AdminProducts() {
 
     const handle = (payload) => {
       try {
-        if (!payload || !payload.action) return;
+        if (!payload) return;
         const action = payload.action;
         const product = payload.product;
-        if (!product) {
-          load();
-          return;
-        }
+        if (!action) return;
 
         setProducts((prev) => {
           if (action === "added") {
+            if (!product) return prev;
             if (prev.find((p) => p._id === product._id)) return prev;
             return [ensureArrayImages(product), ...prev];
           }
           if (action === "updated") {
+            if (!product) return prev;
             return prev.map((p) => (p._id === product._id ? ensureArrayImages(product) : p));
           }
           if (action === "removed") {
+            if (!product) return prev;
             return prev.filter((p) => p._id !== product._id);
           }
           return prev;
@@ -347,8 +355,12 @@ export default function AdminProducts() {
       }
     };
 
-    if (socket && typeof socket.on === "function") {
-      socket.on("admin:product:changed", handle);
+    try {
+      if (socket && typeof socket.on === "function") {
+        socket.on("admin:product:changed", handle);
+      }
+    } catch (e) {
+      console.warn("socket attach failed", e);
     }
 
     return () => {
@@ -403,7 +415,6 @@ export default function AdminProducts() {
     setShowModal(true);
   };
 
-  // helper to show label from slug
   const labelFor = (slugOrLabel) => {
     if (!slugOrLabel) return "—";
     const found = CATEGORY_OPTIONS.find((c) => c.slug === slugOrLabel);
@@ -479,9 +490,15 @@ export default function AdminProducts() {
                       </td>
                       <td>
                         <div className="d-flex gap-2">
-                          <button className="btn btn-sm btn-outline-primary" onClick={() => openEdit(p)}>Edit</button>
-                          <button className="btn btn-sm btn-outline-danger" onClick={() => remove(p)}>Delete</button>
-                          <button className="btn btn-sm btn-outline-secondary" onClick={() => duplicateProduct(p)}>Duplicate</button>
+                          <button className="btn btn-sm btn-outline-primary" onClick={() => openEdit(p)}>
+                            Edit
+                          </button>
+                          <button className="btn btn-sm btn-outline-danger" onClick={() => remove(p)}>
+                            Delete
+                          </button>
+                          <button className="btn btn-sm btn-outline-secondary" onClick={() => duplicateProduct(p)}>
+                            Duplicate
+                          </button>
                         </div>
                       </td>
                     </tr>
