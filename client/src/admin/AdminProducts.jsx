@@ -1,4 +1,3 @@
-// client/src/admin/AdminProducts.jsx
 import { useEffect, useRef, useState } from "react";
 import api from "../api";
 import socket from "../socket";
