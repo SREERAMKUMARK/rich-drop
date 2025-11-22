@@ -1,50 +1,39 @@
-// utils/normalizeProduct.js
-const path = require("path");
-
-/**
- * toPublic(u)
- * - Keeps Cloudinary / external absolute URLs exactly as they are
- * - Keeps '/uploads/...'
- * - Normalizes 'uploads/...'
- * - Converts bare filenames → '/uploads/products/<basename>'
- */
-function toPublic(u) {
-  if (!u) return null;
+// server-side helper - preserve absolute Cloudinary/S3 URLs
+function normalizeImage(u) {
+  if (!u) return u;
   const s = String(u).trim();
+  if (s === "") return s;
 
-  // 1) Absolute URL (Cloudinary, CDN, external): KEEP AS-IS
-  if (/^(https?:)?\/\//i.test(s)) {
-    // If protocol-relative (//), prepend https
-    if (s.startsWith("//")) return "https:" + s;
+  // If already an absolute URL, keep it (but still defend against localhost->uploads behavior)
+  if (/^https?:\/\//i.test(s) || /^\/\//.test(s)) {
+    // If it's a localhost URL you might still want to convert (optional)
+    if (/^https?:\/\/localhost/i.test(s) || /^https?:\/\/127\.0\.0\.1/i.test(s)) {
+      // local uploads served by your server -> convert to /uploads/products/<basename>
+      const basename = path.basename(s);
+      return `/uploads/products/${basename}`;
+    }
+
+    // If the URL is a Cloudinary, S3, or other external CDN URL -> return AS-IS
+    // Optionally check S3_BASE env if you use S3
+    const host = (() => {
+      try { return new URL(s).hostname.toLowerCase(); } catch (e) { return ""; }
+    })();
+
+    const isCloudinary = host.includes("cloudinary.com");
+    const isS3 = !!(process.env.S3_BASE_URL && s.indexOf(process.env.S3_BASE_URL) === 0);
+    if (isCloudinary || isS3 || host) {
+      // keep the full absolute URL
+      return s;
+    }
+
+    // default fallback: keep s (safer than converting to /uploads)
     return s;
   }
 
-  // 2) Already a correct server uploads path
+  // If it starts with /uploads/ already, leave it unchanged
   if (s.startsWith("/uploads/")) return s;
 
-  // 3) Missing leading slash (uploads/...)
-  if (s.startsWith("uploads/")) return "/" + s;
-
-  // 4) Bare filename → treat as local upload
-  return "/uploads/products/" + path.basename(s);
+  // If bare filename or "uploads/..." -> map to /uploads/products/<basename>
+  if (s.startsWith("uploads/")) return `/${s.replace(/^\/+/, "")}`;
+  return `/uploads/products/${path.basename(s)}`;
 }
-
-/**
- * normalizeProduct – apply toPublic() to product.image & product.images
- */
-function normalizeProduct(p) {
-  if (!p) return p;
-  const out = { ...p };
-
-  if (Array.isArray(out.images)) {
-    out.images = out.images.map((u) => toPublic(u));
-  }
-
-  if (out.image) {
-    out.image = toPublic(out.image);
-  }
-
-  return out;
-}
-
-module.exports = { toPublic, normalizeProduct };
