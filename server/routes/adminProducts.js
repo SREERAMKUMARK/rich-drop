@@ -1,11 +1,36 @@
 // server/routes/adminProducts.js
+// Cloudinary-only admin product routes (Option B)
+// - No local filesystem uploads
+// - Accepts JSON payloads with absolute Cloudinary URLs in `images` / `image`
+// - Optionally deletes assets from Cloudinary if API credentials are present
+
 const express = require("express");
 const router = express.Router();
 const path = require("path");
 const fs = require("fs");
-const multer = require("multer");
 const mongoose = require("mongoose");
 require("dotenv").config();
+
+// Cloudinary SDK (optional - only used if API keys present)
+let cloudinary = null;
+const CLOUD_NAME = process.env.CLOUDINARY_CLOUD_NAME || "";
+const CLOUD_KEY = process.env.CLOUDINARY_API_KEY || "";
+const CLOUD_SECRET = process.env.CLOUDINARY_API_SECRET || "";
+
+if (CLOUD_NAME && CLOUD_KEY && CLOUD_SECRET) {
+  try {
+    cloudinary = require("cloudinary").v2;
+    cloudinary.config({
+      cloud_name: CLOUD_NAME,
+      api_key: CLOUD_KEY,
+      api_secret: CLOUD_SECRET,
+      secure: true,
+    });
+  } catch (e) {
+    console.warn("cloudinary SDK unavailable:", e && e.message);
+    cloudinary = null;
+  }
+}
 
 // Safe require helper (same pattern you used elsewhere)
 function safeRequire(modelName) {
@@ -45,39 +70,7 @@ function requireAdmin(req, res, next) {
   }
 }
 
-// create uploads folder for product images
-const UPLOAD_DIR = path.join(process.cwd(), "uploads", "products");
-fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-
-// multer storage config (disk)
-const storage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    cb(null, UPLOAD_DIR);
-  },
-  filename: function (req, file, cb) {
-    const safeName = (file.originalname || "file")
-      .replace(/[^a-z0-9.\-_]/gi, "_")
-      .slice(0, 200);
-    const name = `${Date.now()}-${Math.round(Math.random() * 1e9)}-${safeName}`;
-    cb(null, name);
-  },
-});
-
-// File filter: accept image MIME types
-function fileFilter(req, file, cb) {
-  if (!file || !file.mimetype || !file.mimetype.startsWith("image/")) {
-    return cb(new Error("Only image files are allowed for product images"), false);
-  }
-  cb(null, true);
-}
-
-const upload = multer({
-  storage,
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB per file
-  fileFilter,
-});
-
-// realtime helper: prefer utils/realtime(req.app) if present
+// Realtime helper - same pattern as before (prefer utils/realtime)
 function getRealtime(app) {
   try {
     const rtPath = path.join(__dirname, "..", "utils", "realtime");
@@ -111,56 +104,55 @@ function getRealtime(app) {
   return null;
 }
 
-// Helper: remove local files by path array (input array of file names or absolute paths)
-async function removeFiles(files = []) {
-  for (const file of files) {
-    try {
-      const full = path.isAbsolute(file)
-        ? file
-        : path.join(UPLOAD_DIR, path.basename(file));
-      if (fs.existsSync(full)) fs.unlinkSync(full);
-    } catch (err) {
-      console.warn("removeFiles error", err && err.message);
+/* ---------- Cloudinary helpers ---------- */
+
+// attempt to extract a Cloudinary public_id from a Cloudinary URL.
+// Works with typical Cloudinary secure URLs: https://res.cloudinary.com/<cloud>/image/upload/v123456/.../public_id.ext
+function getCloudinaryPublicId(url) {
+  if (!url || typeof url !== "string") return null;
+  try {
+    const u = new URL(url);
+    // pathname like /<cloud>/image/upload/v123456/folder/subfolder/public_id.jpg
+    const parts = u.pathname.split("/");
+    // find "upload" index and take everything after it (skip version if present)
+    const uploadIndex = parts.findIndex((p) => p === "upload");
+    if (uploadIndex === -1) return null;
+    const afterUpload = parts.slice(uploadIndex + 1); // may start with v12345
+    // remove v<digits> if present
+    if (afterUpload.length && /^v\d+$/i.test(afterUpload[0])) {
+      afterUpload.shift();
     }
+    if (!afterUpload.length) return null;
+    // join rest and remove file extension
+    const joined = afterUpload.join("/");
+    const publicIdWithExt = joined;
+    const ext = path.extname(publicIdWithExt) || "";
+    const publicId = ext ? publicIdWithExt.slice(0, -ext.length) : publicIdWithExt;
+    return publicId;
+  } catch (e) {
+    // fallback: try to parse by regex
+    const m = url.match(/\/image\/upload\/(?:v\d+\/)?(.+)\.[a-z0-9]+$/i);
+    if (m && m[1]) return m[1];
+    return null;
   }
 }
 
-// Helper: convert stored file name -> public path served from /uploads/products/...
-function productImagePathFilename(filename) {
-  if (!filename) return null;
-  return `/uploads/products/${path.basename(filename)}`;
-}
-
-/**
- * normalizeImage
- * - if value starts with '/uploads/' -> keep as-is
- * - if absolute URL -> extract basename and return '/uploads/products/<basename>'
- * - if bare filename or uploads/.. -> make '/uploads/products/<basename>'
- */
-function normalizeImage(u) {
-  if (!u) return u;
-  const s = String(u).trim();
-  if (s === "") return s;
-
-  if (s.startsWith("/uploads/")) return s;
-
-  // If absolute or protocol-relative url -> extract basename
-  if (/^(https?:)?\/\//i.test(s)) {
-    try {
-      // using URL to parse path
-      const parsed = new URL(s.startsWith("//") ? `${(process.env.APP_ORIGIN || "http://example.com").split("//")[0]}:${""}${s}` : s);
-      const basename = path.basename(parsed.pathname || s);
-      return `/uploads/products/${basename}`;
-    } catch (e) {
-      const basename = path.basename(s);
-      if (basename) return `/uploads/products/${basename}`;
-    }
+// delete single Cloudinary asset by absolute URL (if API keys available)
+// returns true if deletion attempted and succeeded or false if failed/not attempted
+async function deleteCloudinaryByUrl(url) {
+  if (!cloudinary) return false;
+  try {
+    const publicId = getCloudinaryPublicId(url);
+    if (!publicId) return false;
+    await cloudinary.uploader.destroy(publicId, { resource_type: "image" });
+    return true;
+  } catch (e) {
+    console.warn("Cloudinary delete failed for", url, e && e.message);
+    return false;
   }
-
-  if (s.startsWith("uploads/")) return `/${s}`;
-
-  return `/uploads/products/${path.basename(s)}`;
 }
+
+/* ---------- normalization & helpers ---------- */
 
 // Build request origin - prefer process.env.APP_ORIGIN if defined, otherwise derive from req
 function getRequestOrigin(req) {
@@ -173,52 +165,43 @@ function getRequestOrigin(req) {
   return `http://localhost:${process.env.PORT || 3001}`;
 }
 
-// Normalize product object (returns shallow copy).
-// By default returns relative '/uploads/...' paths.
-// If options.absolute = true, convert those to absolute URLs using APP_ORIGIN or request host.
-function normalizeProduct(p, req = null, options = { absolute: false }) {
+// Normalize product object to ensure images[] and image exist and keep absolute Cloudinary URLs intact.
+function normalizeProduct(p, req = null) {
   if (!p) return p;
   const copy = { ...p };
 
   try {
-    if (Array.isArray(copy.images) && copy.images.length) {
-      copy.images = copy.images.map((u) => normalizeImage(u));
+    // Images: ensure array of strings
+    if (Array.isArray(copy.images)) {
+      copy.images = copy.images.filter(Boolean).map((u) => String(u));
+    } else if (copy.image && typeof copy.image === "string") {
+      copy.images = [copy.image];
     } else {
-      copy.images = Array.isArray(copy.images) ? copy.images : [];
+      copy.images = copy.images || [];
     }
 
+    // primary image
     if (copy.image && typeof copy.image === "string") {
-      copy.image = normalizeImage(copy.image);
+      copy.image = copy.image;
     } else if (!copy.image && copy.images && copy.images.length) {
       copy.image = copy.images[0];
+    } else {
+      copy.image = copy.image || "";
     }
 
     // price/stock defaults
     copy.price = typeof copy.price !== "undefined" ? copy.price : copy.mrp ?? 0;
     copy.stock = typeof copy.stock !== "undefined" ? copy.stock : 0;
-
-    // if absolute requested, build absolute URLs
-    if (options && options.absolute) {
-      const origin = getRequestOrigin(req);
-      if (copy.image && typeof copy.image === "string") {
-        copy.image = origin + (copy.image.startsWith("/") ? copy.image : `/${copy.image}`);
-      }
-      if (Array.isArray(copy.images)) {
-        copy.images = copy.images.map((im) =>
-          im ? origin + (im.startsWith("/") ? im : `/${im}`) : im
-        );
-      }
-    }
   } catch (e) {
     console.warn("normalizeProduct error", e && e.message);
   }
   return copy;
 }
 
-// ---------- ROUTES ----------
+/* ---------- ROUTES ---------- */
 
 // GET /api/admin/products - list all products
-// If client passes ?absolute=true we will return absolute image URLs.
+// Returns absolute image URLs stored in DB (Cloudinary absolute URLs)
 router.get("/", requireAuth, requireAdmin, async (req, res) => {
   try {
     if (!Product) return res.status(500).json({ error: "Product model missing" });
@@ -231,8 +214,7 @@ router.get("/", requireAuth, requireAdmin, async (req, res) => {
     }
 
     const list = await Product.find(q).sort({ createdAt: -1 }).lean();
-    const absolute = String(req.query.absolute || "").toLowerCase() === "true";
-    const norm = list.map((p) => normalizeProduct(p, req, { absolute }));
+    const norm = list.map((p) => normalizeProduct(p, req));
 
     return res.json(norm);
   } catch (err) {
@@ -241,155 +223,172 @@ router.get("/", requireAuth, requireAdmin, async (req, res) => {
   }
 });
 
-// POST /api/admin/products - create product (multipart form: images[])
-router.post(
-  "/",
-  requireAuth,
-  requireAdmin,
-  upload.array("images", 8),
-  async (req, res) => {
-    try {
-      if (!Product) return res.status(500).json({ error: "Product model missing" });
+// POST /api/admin/products - create product (JSON body expected)
+// Accepts fields: name, description, price, mrp, stock, category, brand, rating, images (array), image (string)
+router.post("/", requireAuth, requireAdmin, async (req, res) => {
+  try {
+    if (!Product) return res.status(500).json({ error: "Product model missing" });
 
-      const fields = req.body || {};
-      const files = req.files || [];
-
-      const productData = {
-        name: fields.name || fields.title || "Untitled product",
-        description: fields.description || "",
-        price: fields.price ? Number(fields.price) : fields.mrp ? Number(fields.mrp) : 0,
-        mrp: fields.mrp ? Number(fields.mrp) : undefined,
-        stock: fields.stock ? Number(fields.stock) : 0,
-        category: fields.category || "",
-        brand: fields.brand || "",
-        rating: fields.rating ? Number(fields.rating) : undefined,
-        highlights: fields.highlights
-          ? Array.isArray(fields.highlights)
-            ? fields.highlights
-            : typeof fields.highlights === "string"
-            ? fields.highlights.split("|").map((s) => s.trim()).filter(Boolean)
-            : []
-          : [],
-        images: (files || []).map((f) => productImagePathFilename(f.filename)),
-      };
-
-      if (productData.images && productData.images.length) {
-        productData.image = productData.images[0];
-      } else if (fields.image) {
-        productData.image = /^\/uploads\//.test(fields.image) ? fields.image : productImagePathFilename(fields.image) || fields.image;
-      }
-
-      const prod = new Product(productData);
-      await prod.save();
-
-      const outRaw = await Product.findById(prod._id).lean();
-      const absolute = String(req.query.absolute || "").toLowerCase() === "true";
-      const out = normalizeProduct(outRaw, req, { absolute });
-
-      // notify admins / frontend via realtime channel (send normalized product)
-      try {
-        const realtime = getRealtime(req.app);
-        if (realtime && typeof realtime.emitToAdmins === "function") {
-          realtime.emitToAdmins("admin:product:changed", { action: "added", product: out });
-        } else if (req.app && req.app.get("io")) {
-          req.app.get("io").emit("admin:product:changed", { action: "added", product: out });
-          req.app.get("io").emit("product:created", out);
-        }
-      } catch (e) {
-        console.warn("Realtime notify failed:", e && e.message);
-      }
-
-      return res.status(201).json(out);
-    } catch (err) {
-      console.error("POST /api/admin/products error:", err && err.stack ? err.stack : err);
-      return res.status(500).json({ error: "Server error" });
+    const fields = req.body || {};
+    // Ensure images is an array of strings (absolute URLs)
+    let images = [];
+    if (Array.isArray(fields.images)) {
+      images = fields.images.map((u) => (u ? String(u).trim() : "")).filter(Boolean);
+    } else if (fields.images && typeof fields.images === "string") {
+      // maybe comma-separated
+      images = fields.images.split(",").map((s) => s.trim()).filter(Boolean);
     }
-  }
-);
 
-// PUT /api/admin/products/:id - update product (multipart, optional images[] and removeImages)
-router.put(
-  "/:id",
-  requireAuth,
-  requireAdmin,
-  upload.array("images", 8),
-  async (req, res) => {
-    try {
-      if (!Product) return res.status(500).json({ error: "Product model missing" });
+    if (!images.length && fields.image && typeof fields.image === "string") {
+      images = [fields.image.trim()];
+    }
 
-      const { id } = req.params;
-      if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: "Invalid product id" });
-
-      const fields = req.body || {};
-      const files = req.files || [];
-      const product = await Product.findById(id);
-      if (!product) return res.status(404).json({ error: "Product not found" });
-
-      if (fields.name !== undefined) product.name = fields.name;
-      if (fields.description !== undefined) product.description = fields.description;
-      if (fields.price !== undefined) product.price = Number(fields.price);
-      if (fields.mrp !== undefined) product.mrp = Number(fields.mrp);
-      if (fields.stock !== undefined) product.stock = Number(fields.stock);
-      if (fields.category !== undefined) product.category = fields.category;
-      if (fields.brand !== undefined) product.brand = fields.brand;
-      if (fields.rating !== undefined) product.rating = Number(fields.rating);
-      if (fields.highlights !== undefined) {
-        product.highlights = Array.isArray(fields.highlights)
+    const productData = {
+      name: fields.name || fields.title || "Untitled product",
+      description: fields.description || "",
+      price: fields.price ? Number(fields.price) : fields.mrp ? Number(fields.mrp) : 0,
+      mrp: fields.mrp ? Number(fields.mrp) : undefined,
+      stock: fields.stock ? Number(fields.stock) : 0,
+      category: fields.category || "",
+      brand: fields.brand || "",
+      rating: fields.rating ? Number(fields.rating) : undefined,
+      highlights: fields.highlights
+        ? Array.isArray(fields.highlights)
           ? fields.highlights
-          : fields.highlights
+          : typeof fields.highlights === "string"
           ? fields.highlights.split("|").map((s) => s.trim()).filter(Boolean)
-          : [];
+          : []
+        : [],
+      // store absolute URLs (client should upload to Cloudinary and pass secure_url)
+      images,
+      image: images.length ? images[0] : (fields.image ? fields.image : ""),
+    };
+
+    const prod = new Product(productData);
+    await prod.save();
+
+    const outRaw = await Product.findById(prod._id).lean();
+    const out = normalizeProduct(outRaw, req);
+
+    // notify admins / frontend via realtime channel (send normalized product)
+    try {
+      const realtime = getRealtime(req.app);
+      if (realtime && typeof realtime.emitToAdmins === "function") {
+        realtime.emitToAdmins("admin:product:changed", { action: "added", product: out });
+      } else if (req.app && req.app.get("io")) {
+        req.app.get("io").emit("admin:product:changed", { action: "added", product: out });
+        req.app.get("io").emit("product:created", out);
       }
-
-      if (!Array.isArray(product.images)) product.images = [];
-      const newImagePaths = files.map((f) => productImagePathFilename(f.filename));
-      if (newImagePaths.length) product.images = [...newImagePaths, ...product.images];
-
-      if (fields.removeImages) {
-        const toRemove = Array.isArray(fields.removeImages) ? fields.removeImages : String(fields.removeImages).split(",").map((s) => s.trim()).filter(Boolean);
-        if (toRemove.length) {
-          product.images = (product.images || []).filter((u) => !toRemove.includes(u) && !toRemove.includes(path.basename(u)));
-          const basenames = toRemove.map((t) => path.basename(t));
-          const filesToUnlink = basenames.map((b) => path.join(UPLOAD_DIR, b));
-          await removeFiles(filesToUnlink);
-        }
-      }
-
-      if (fields.image) {
-        product.image = fields.image.startsWith("/uploads/") ? fields.image : productImagePathFilename(fields.image);
-      } else if ((!product.image || product.image === "") && product.images && product.images.length) {
-        product.image = product.images[0];
-      }
-
-      product.updatedAt = Date.now();
-      await product.save();
-
-      const outRaw = await Product.findById(product._id).lean();
-      const absolute = String(req.query.absolute || "").toLowerCase() === "true";
-      const out = normalizeProduct(outRaw, req, { absolute });
-
-      // realtime notify (send normalized product)
-      try {
-        const realtime = getRealtime(req.app);
-        if (realtime && typeof realtime.emitToAdmins === "function") {
-          realtime.emitToAdmins("admin:product:changed", { action: "updated", product: out });
-        } else if (req.app && req.app.get("io")) {
-          req.app.get("io").emit("admin:product:changed", { action: "updated", product: out });
-          req.app.get("io").emit("product:updated", out);
-        }
-      } catch (e) {
-        console.warn("Realtime notify failed:", e && e.message);
-      }
-
-      return res.json(out);
-    } catch (err) {
-      console.error("PUT /api/admin/products/:id error:", err && err.stack ? err.stack : err);
-      return res.status(500).json({ error: "Server error" });
+    } catch (e) {
+      console.warn("Realtime notify failed:", e && e.message);
     }
-  }
-);
 
-// DELETE /api/admin/products/:id - delete product and associated images
+    return res.status(201).json(out);
+  } catch (err) {
+    console.error("POST /api/admin/products error:", err && err.stack ? err.stack : err);
+    return res.status(500).json({ error: "Server error" });
+  }
+});
+
+// PUT /api/admin/products/:id - update product (JSON body expected)
+// Accepts same fields as POST. To remove images, client should send `removeImages` as array or comma-separated string of absolute URLs (or public_id-like path).
+router.put("/:id", requireAuth, requireAdmin, async (req, res) => {
+  try {
+    if (!Product) return res.status(500).json({ error: "Product model missing" });
+
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: "Invalid product id" });
+
+    const fields = req.body || {};
+    const product = await Product.findById(id);
+    if (!product) return res.status(404).json({ error: "Product not found" });
+
+    if (fields.name !== undefined) product.name = fields.name;
+    if (fields.description !== undefined) product.description = fields.description;
+    if (fields.price !== undefined) product.price = Number(fields.price);
+    if (fields.mrp !== undefined) product.mrp = Number(fields.mrp);
+    if (fields.stock !== undefined) product.stock = Number(fields.stock);
+    if (fields.category !== undefined) product.category = fields.category;
+    if (fields.brand !== undefined) product.brand = fields.brand;
+    if (fields.rating !== undefined) product.rating = Number(fields.rating);
+    if (fields.highlights !== undefined) {
+      product.highlights = Array.isArray(fields.highlights)
+        ? fields.highlights
+        : fields.highlights
+        ? fields.highlights.split("|").map((s) => s.trim()).filter(Boolean)
+        : [];
+    }
+
+    // Merge/replace images
+    let images = Array.isArray(product.images) ? product.images.slice() : (product.image ? [product.image] : []);
+    // If caller provided a new images array, replace images
+    if (fields.images !== undefined) {
+      if (Array.isArray(fields.images)) {
+        images = fields.images.map((u) => (u ? String(u).trim() : "")).filter(Boolean);
+      } else if (typeof fields.images === "string") {
+        images = fields.images.split(",").map((s) => s.trim()).filter(Boolean);
+      } else {
+        images = [];
+      }
+    } else {
+      // If a single image field provided, ensure it is first
+      if (fields.image && typeof fields.image === "string") {
+        images = [fields.image.trim(), ...images.filter((x) => x !== fields.image.trim())];
+      }
+    }
+
+    // Handle removeImages (array or comma-separated string)
+    let toRemove = [];
+    if (fields.removeImages) {
+      if (Array.isArray(fields.removeImages)) toRemove = fields.removeImages.map((s) => String(s).trim()).filter(Boolean);
+      else if (typeof fields.removeImages === "string")
+        toRemove = fields.removeImages.split(",").map((s) => s.trim()).filter(Boolean);
+    }
+
+    // If there are images to remove, attempt Cloudinary deletion (if supported) and remove from array
+    if (toRemove.length) {
+      // Attempt to delete remote assets when possible
+      for (const removeUrl of toRemove) {
+        // if the URL is a Cloudinary url and we have API creds, delete remote asset
+        if (cloudinary && removeUrl && removeUrl.includes(`res.cloudinary.com/${CLOUD_NAME}`)) {
+          // best effort
+          await deleteCloudinaryByUrl(removeUrl);
+        }
+      }
+      // filter out removed from images list (match by full URL)
+      images = images.filter((u) => u && !toRemove.includes(u));
+    }
+
+    product.images = images;
+    product.image = product.images && product.images.length ? product.images[0] : (fields.image || "");
+
+    product.updatedAt = Date.now();
+    await product.save();
+
+    const outRaw = await Product.findById(product._id).lean();
+    const out = normalizeProduct(outRaw, req);
+
+    // realtime notify (send normalized product)
+    try {
+      const realtime = getRealtime(req.app);
+      if (realtime && typeof realtime.emitToAdmins === "function") {
+        realtime.emitToAdmins("admin:product:changed", { action: "updated", product: out });
+      } else if (req.app && req.app.get("io")) {
+        req.app.get("io").emit("admin:product:changed", { action: "updated", product: out });
+        req.app.get("io").emit("product:updated", out);
+      }
+    } catch (e) {
+      console.warn("Realtime notify failed:", e && e.message);
+    }
+
+    return res.json(out);
+  } catch (err) {
+    console.error("PUT /api/admin/products/:id error:", err && err.stack ? err.stack : err);
+    return res.status(500).json({ error: "Server error" });
+  }
+});
+
+// DELETE /api/admin/products/:id - delete product and attempt to delete cloudinary assets (if API creds present)
 router.delete("/:id", requireAuth, requireAdmin, async (req, res) => {
   try {
     if (!Product) return res.status(500).json({ error: "Product model missing" });
@@ -400,13 +399,24 @@ router.delete("/:id", requireAuth, requireAdmin, async (req, res) => {
     const product = await Product.findById(id);
     if (!product) return res.status(404).json({ error: "Product not found" });
 
-    const imagesToDelete = (product.images || []).map((u) => path.basename(u)).filter(Boolean);
-    if (product.image && typeof product.image === "string") imagesToDelete.push(path.basename(product.image));
+    // gather images to delete
+    const imagesToDelete = Array.isArray(product.images) ? product.images.slice() : (product.image ? [product.image] : []);
 
+    // delete product from DB
     await product.remove();
 
-    const filesToUnlink = imagesToDelete.map((b) => path.join(UPLOAD_DIR, b));
-    await removeFiles(filesToUnlink);
+    // attempt to delete remote cloudinary assets (best-effort)
+    if (cloudinary && imagesToDelete && imagesToDelete.length) {
+      for (const url of imagesToDelete) {
+        if (url && String(url).includes(`res.cloudinary.com/${CLOUD_NAME}`)) {
+          try {
+            await deleteCloudinaryByUrl(url);
+          } catch (e) {
+            console.warn("Failed to delete cloudinary asset:", url, e && e.message);
+          }
+        }
+      }
+    }
 
     try {
       const realtime = getRealtime(req.app);
