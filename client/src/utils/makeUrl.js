@@ -1,73 +1,85 @@
 // client/src/utils/makeUrl.js
-// Robust URL builder for product images. Backwards-compatible env names.
+// Robust URL builder for product images.
+// Supports: absolute URLs, data URIs, "/uploads/..." server paths,
+// bare filenames ("abc.jpg") and optional VITE_UPLOADS_BASE.
 
-const VITE_API_URL =
-  (import.meta && import.meta.env && import.meta.env.VITE_API_URL) || "";
+/* NOTE:
+   This reads VITE_API_BASE and VITE_UPLOADS_BASE (used in your client).
+   Ensure these are set in your environment when building/deploying.
+*/
+
 const VITE_API_BASE =
   (import.meta && import.meta.env && import.meta.env.VITE_API_BASE) || "";
-// accept either VITE_UPLOADS_BASE or VITE_UPLOADS (old name)
 const VITE_UPLOADS_BASE =
-  (import.meta && import.meta.env && (import.meta.env.VITE_UPLOADS_BASE || import.meta.env.VITE_UPLOADS)) || "";
-// Optional Cloudinary base (if you want to construct cloudinary URLs for bare filenames)
-const VITE_CLOUDINARY_BASE =
-  (import.meta && import.meta.env && import.meta.env.VITE_CLOUDINARY_BASE) || "";
+  (import.meta && import.meta.env && import.meta.env.VITE_UPLOADS_BASE) || "";
 
-/* prefer explicit API_BASE, fallback to API_URL, fallback to empty */
-const API_BASE = (VITE_API_BASE || VITE_API_URL || "").replace(/\/+$/, "");
-const UPLOADS_BASE_RAW = VITE_UPLOADS_BASE ? VITE_UPLOADS_BASE.replace(/\/+$/, "") : "";
+/* normalize base values (remove trailing slashes) */
+const API_BASE = VITE_API_BASE ? VITE_API_BASE.replace(/\/+$/, "") : "";
+const UPLOADS_BASE_RAW = VITE_UPLOADS_BASE
+  ? VITE_UPLOADS_BASE.replace(/\/+$/, "")
+  : "";
+
+/* derived uploads base:
+   - if user provided VITE_UPLOADS_BASE, use it
+   - otherwise fall back to `${API_BASE}/uploads`
+*/
 const UPLOADS_BASE = UPLOADS_BASE_RAW || (API_BASE ? `${API_BASE}/uploads` : "");
 
-/* helper */
-function joinNoDuplicate(base, path) {
-  if (!base) return path;
-  const b = String(base).replace(/\/+$/, "");
-  const p = String(path).replace(/^\/+/, "");
-  return `${b}/${p}`;
-}
-
+/**
+ * Convert image filename/path to a fully usable URL.
+ * Behavior:
+ *  - data URIs returned unchanged
+ *  - absolute URLs returned unchanged
+ *  - values starting with "/uploads/" are resolved against UPLOADS_BASE or API_BASE
+ *  - values starting with "uploads/" are treated like "/uploads/..."
+ *  - bare filenames "a.jpg" are treated as "/uploads/<name>" resolved against UPLOADS_BASE
+ */
 export default function makeUrl(u) {
   if (!u) return "/placeholder.png";
+
   const s = String(u).trim();
-  if (s === "") return "/placeholder.png";
 
-  // data/blob URI -> unchanged
-  if (/^(data|blob):/i.test(s)) return s;
+  // data URI
+  if (/^data:/i.test(s)) return s;
 
-  // absolute URL (cloudinary or other) or protocol-relative -> unchanged (but fix protocol-relative)
+  // absolute or protocol-relative URL
   if (/^(https?:)?\/\//i.test(s)) {
+    // protocol-relative like //cdn.example.com/.. -> preserve current page protocol
     if (s.startsWith("//")) return `${window.location.protocol}${s}`;
     return s;
   }
 
-  // absolute path starting with '/'
-  if (s.startsWith("/")) {
-    // if it's an uploads path, resolve against UPLOADS_BASE if configured
-    if (s.startsWith("/uploads/")) {
-      if (UPLOADS_BASE) {
-        const baseNorm = UPLOADS_BASE.replace(/\/+$/, "");
-        if (baseNorm.toLowerCase().endsWith("/uploads")) {
-          return baseNorm + s.replace(/^\/uploads/, "");
-        }
-        return baseNorm + s;
-      }
-      return window.location.origin.replace(/\/+$/, "") + s;
+  // helper: safe base (prefer UPLOADS_BASE, fallback to API_BASE, fallback to origin)
+  const originBase = API_BASE || window.location.origin || "";
+  const uploadsBase = UPLOADS_BASE || (originBase ? `${originBase}/uploads` : "/uploads");
+
+  // Normalize incoming value to *start with* "/uploads/..."
+  let normalized;
+  if (s.startsWith("/uploads/")) {
+    normalized = s; // already good
+  } else if (s.startsWith("uploads/")) {
+    normalized = `/${s}`;
+  } else if (s.startsWith("/")) {
+    // some other absolute path on server — prefer API_BASE + path
+    normalized = s;
+  } else {
+    // bare filename -> treat as uploads/<filename>
+    normalized = `/uploads/${s}`;
+  }
+
+  // Now construct final URL carefully to avoid duplicate "/uploads"
+  const uploadsBaseNormalized = uploadsBase.replace(/\/+$/, ""); // no trailing slash
+  if (/^\/uploads\//.test(normalized)) {
+    // normalized starts with "/uploads/..."
+    // If uploadsBaseNormalized already endsWith "/uploads", append the rest without duplicating
+    if (uploadsBaseNormalized.toLowerCase().endsWith("/uploads")) {
+      return uploadsBaseNormalized + normalized.replace(/^\/uploads/, "");
     }
-
-    // other absolute path -> prefer API_BASE if configured
-    if (API_BASE) return API_BASE + s;
-    return window.location.origin.replace(/\/+$/, "") + s;
+    // otherwise simply concat
+    return uploadsBaseNormalized + normalized;
   }
 
-  // starts with 'uploads/' -> treat as '/uploads/...'
-  if (s.startsWith("uploads/")) {
-    const normalized = `/${s}`;
-    if (UPLOADS_BASE) return joinNoDuplicate(UPLOADS_BASE, normalized.replace(/^\//, ""));
-    return window.location.origin.replace(/\/+$/, "") + normalized;
-  }
-
-  // bare filename or relative path (no leading slash)
-  if (UPLOADS_BASE) return joinNoDuplicate(UPLOADS_BASE, s);
-  if (VITE_CLOUDINARY_BASE) return joinNoDuplicate(VITE_CLOUDINARY_BASE, s);
-
-  return joinNoDuplicate(window.location.origin.replace(/\/+$/, ""), `/uploads/${s}`);
+  // fallback: join originBase + normalized
+  const baseNoSlash = (originBase || "").replace(/\/+$/, "");
+  return baseNoSlash + normalized;
 }
