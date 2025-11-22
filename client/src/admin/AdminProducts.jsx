@@ -131,9 +131,11 @@ function ProductFormModal({ show, onClose, product, onSaved }) {
       if (useCloudinary) {
         setUploading(true);
         // 1) upload newFiles to Cloudinary client-side -> get URLs
-        const uploadedUrls = await uploadFilesToCloudinary(newFiles);
+        const uploadedUrls = (await uploadFilesToCloudinary(newFiles)) || [];
+
         // 2) Build payload: existingImages + uploadedUrls are the images we want to save
         const imagesToSave = (existingImages || []).concat(uploadedUrls || []);
+
         const payload = {
           name: form.name,
           description: form.description,
