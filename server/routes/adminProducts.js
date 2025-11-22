@@ -1,4 +1,3 @@
-// server/routes/adminProducts.js
 const express = require("express");
 const router = express.Router();
 const path = require("path");
@@ -133,23 +132,15 @@ function productImagePathFilename(filename) {
 
 /**
  * isAbsoluteUrl
- * returns true if value is an absolute http(s) URL
+ * returns true if value is an absolute http(s) or protocol-relative URL
  */
 function isAbsoluteUrl(u) {
-  return /^https?:\/\//i.test(String(u || ""));
-}
-
-/**
- * isCloudinaryUrl
- * basic check to detect cloudinary hosted urls
- */
-function isCloudinaryUrl(u) {
-  return /res\.cloudinary\.com|cloudinary\.com/i.test(String(u || ""));
+  return /^(?:https?:)?\/\//i.test(String(u || ""));
 }
 
 /**
  * normalizeImage
- * - if value is an absolute Cloudinary/S3 URL -> return as-is (store absolute URL)
+ * - if value is an absolute Cloudinary/S3/external URL -> return as-is (store absolute URL)
  * - if value is an absolute URL that appears to be our own server's uploads path -> convert to /uploads/products/<basename>
  * - if value is bare filename or uploads/... -> return /uploads/products/<basename>
  */
@@ -158,22 +149,33 @@ function normalizeImage(u) {
   const s = String(u).trim();
   if (s === "") return s;
 
-  // absolute Cloudinary or other CDN -> preserve as absolute URL (do NOT convert to local path)
+  // Absolute URL or protocol-relative
   if (isAbsoluteUrl(s)) {
-    // If URL points to our server uploads path, convert to relative path so we can optionally serve absolute when requested.
-    // Heuristic: if host matches APP_ORIGIN or path contains '/uploads/products/' -> treat as local
     try {
-      const parsed = new URL(s);
+      // Use URL parsing where possible. For protocol-relative, prefix with http: to parse safely.
+      const parsed = s.startsWith("//") ? new URL(`http:${s}`) : new URL(s);
       const appOrigin = (process.env.APP_ORIGIN || "").replace(/\/+$/, "");
-      if (appOrigin && parsed.origin === appOrigin) {
-        return `/uploads/products/${path.basename(parsed.pathname)}`;
+      // If APP_ORIGIN is set and matches the parsed origin, convert to local /uploads path
+      if (appOrigin) {
+        try {
+          // normalize both to comparable forms (scheme + host)
+          const configured = new URL(appOrigin).origin;
+          if (parsed.origin === configured) {
+            return `/uploads/products/${path.basename(parsed.pathname)}`;
+          }
+        } catch (e) {
+          // if APP_ORIGIN isn't parseable, fall back to simple contains check
+          if (parsed.href.includes(appOrigin)) {
+            return `/uploads/products/${path.basename(parsed.pathname)}`;
+          }
+        }
       }
+      // Otherwise keep external absolute URL unchanged (Cloudinary / S3 / CDN)
+      return s;
     } catch (e) {
-      // ignore parse errors
+      // If parsing fails, fall back to returning the URL unchanged (safer)
+      return s;
     }
-
-    // Preserve known CDNs (Cloudinary/S3) and other external URLs
-    return s;
   }
 
   // if already starts with '/uploads/', keep it (we will save that path)
@@ -246,7 +248,8 @@ function normalizeProduct(p, req = null, options = { absolute: false }) {
 // ---------- ROUTES ----------
 
 // GET /api/admin/products - list all products
-// If client passes ?absolute=true we will return absolute image URLs.
+// By default respond with absolute image URLs (admin UI expects usable absolute URLs).
+// Client can pass ?absolute=false to receive relative '/uploads/...' paths.
 router.get("/", requireAuth, requireAdmin, async (req, res) => {
   try {
     if (!Product) return res.status(500).json({ error: "Product model missing" });
@@ -259,7 +262,8 @@ router.get("/", requireAuth, requireAdmin, async (req, res) => {
     }
 
     const list = await Product.find(q).sort({ createdAt: -1 }).lean();
-    const absolute = String(req.query.absolute || "").toLowerCase() === "true";
+    // default absolute = true for admin endpoints; allow explicit override via query
+    const absolute = typeof req.query.absolute === "undefined" ? true : String(req.query.absolute).toLowerCase() === "true";
     const norm = list.map((p) => normalizeProduct(p, req, { absolute }));
 
     return res.json(norm);
@@ -367,7 +371,8 @@ router.post(
       await prod.save();
 
       const outRaw = await Product.findById(prod._id).lean();
-      const absolute = String(req.query.absolute || "").toLowerCase() === "true";
+      // default admin responses to absolute URLs
+      const absolute = typeof req.query.absolute === "undefined" ? true : String(req.query.absolute).toLowerCase() === "true";
       const out = normalizeProduct(outRaw, req, { absolute });
 
       // notify admins / frontend via realtime channel (send normalized product)
@@ -533,7 +538,8 @@ router.put(
       await product.save();
 
       const outRaw = await Product.findById(product._id).lean();
-      const absolute = String(req.query.absolute || "").toLowerCase() === "true";
+      // default admin responses to absolute URLs
+      const absolute = typeof req.query.absolute === "undefined" ? true : String(req.query.absolute).toLowerCase() === "true";
       const out = normalizeProduct(outRaw, req, { absolute });
 
       // realtime notify (send normalized product)
