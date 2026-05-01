@@ -1,8 +1,14 @@
 {
-  "routes": [
+  "version": 2,
+  "builds": [
     {
-      "handle": "filesystem"
-    },
+      "src": "package.json",
+      "use": "@vercel/static-build",
+      "config": { "distDir": "dist" }
+    }
+  ],
+  "routes": [
+    { "handle": "filesystem" },
     {
       "src": "/api/(.*)",
       "dest": "https://rich-drop-server.onrender.com/api/$1"
