@@ -1,6 +1,9 @@
 {
   "routes": [
     {
+      "handle": "filesystem"
+    },
+    {
       "src": "/api/(.*)",
       "dest": "https://rich-drop-server.onrender.com/api/$1"
     },
